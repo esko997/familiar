@@ -19,6 +19,7 @@ use tokio::sync::Semaphore;
 pub enum Failure {
     BadInput,
     NotFound,
+    NoFirmware,
     Conflict,
     Busy,
     Unavailable,
@@ -47,6 +48,7 @@ impl IntoResponse for Failure {
         use Failure::*;
         let (status, message) = match self {
             BadInput => (StatusCode::BAD_REQUEST, "invalid input"),
+            NoFirmware => (StatusCode::NOT_FOUND, "no firmware available"),
             NotFound => (StatusCode::NOT_FOUND, "conversation not found"),
             Conflict => (
                 StatusCode::CONFLICT,
@@ -67,6 +69,7 @@ struct App {
     upstream: Providers,
     turns: Semaphore,
     speech: Semaphore,
+    firmware: Semaphore,
 }
 type Shared = Arc<App>;
 
@@ -100,6 +103,57 @@ async fn status(State(app): State<Shared>) -> Json<Value> {
         "transcription_configured":c.stt.is_some(),"speech_configured":c.tts.is_some()}),
     )
 }
+// Both endpoints read from one atomically replaced, fixed file. The board
+// authenticates the header and checks the signed hash before touching flash.
+async fn firmware_header(State(app): State<Shared>) -> Result<Response> {
+    firmware(&app, false).await
+}
+async fn firmware_image(State(app): State<Shared>) -> Result<Response> {
+    firmware(&app, true).await
+}
+async fn firmware(app: &App, image: bool) -> Result<Response> {
+    use tokio::io::AsyncReadExt;
+    const HEADER: usize = 128;
+    const LIMIT: usize = 2 * 1024 * 1024;
+    let _permit = app.firmware.try_acquire().map_err(|_| Failure::Busy)?;
+    let path = app
+        .upstream
+        .config
+        .cores3_ota
+        .as_ref()
+        .ok_or(Failure::NoFirmware)?;
+    let mut file = tokio::fs::File::open(path).await.map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            Failure::NoFirmware
+        } else {
+            Failure::Upstream
+        }
+    })?;
+    let mut header = [0; HEADER];
+    file.read_exact(&mut header)
+        .await
+        .map_err(|_| Failure::Upstream)?;
+    let size = u32::from_be_bytes(header[12..16].try_into().unwrap()) as usize;
+    let meta = file.metadata().await.map_err(|_| Failure::Upstream)?;
+    if !meta.is_file()
+        || &header[..8] != b"FAM3OTA1"
+        || !(1..=LIMIT).contains(&size)
+        || meta.len() != (HEADER + size) as u64
+    {
+        return Err(Failure::Upstream);
+    }
+    let bytes = if image {
+        let mut data = vec![0; size];
+        file.read_exact(&mut data)
+            .await
+            .map_err(|_| Failure::Upstream)?;
+        data
+    } else {
+        header.to_vec()
+    };
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
+}
+
 async fn ready(State(app): State<Shared>) -> Result<StatusCode> {
     sqlx::query("SELECT seq FROM turns LIMIT 1")
         .fetch_optional(&app.db)
@@ -177,12 +231,15 @@ pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
         upstream: Providers { config, client },
         turns: Semaphore::new(1),
         speech: Semaphore::new(1),
+        firmware: Semaphore::new(1),
     });
     let routes = Router::new()
         .route("/v1/turns", post(ask))
         .route("/v1/conversations", get(list))
         .route("/v1/conversations/{id}", get(history))
         .route("/v1/status", get(status))
+        .route("/v1/firmware/cores3", get(firmware_header))
+        .route("/v1/firmware/cores3/image", get(firmware_image))
         .route("/v1/audio/speech", post(speak))
         .layer(DefaultBodyLimit::max(64 * 1024))
         .route(

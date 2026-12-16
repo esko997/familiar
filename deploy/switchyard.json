@@ -2,10 +2,10 @@
   "apiVersion": "switchyard/v1alpha3",
   "kind": "Application",
   "id": "familiar",
-  "revision": 4,
+  "revision": 5,
   "role": "template",
   "name": "Familiar",
-  "purpose": "Personal assistant with authenticated HTTPS conversations, selectable local voices and stdio MCP clients. Supply the read-only release, a private initialized data directory including a TLS certificate and key and the expected binary SHA-256.",
+  "purpose": "Personal assistant with authenticated HTTPS conversations, selectable local voices, a read-only CoreS3 update feed and stdio MCP clients. Supply the read-only release, a private initialized data directory including a TLS certificate and key and the expected binary SHA-256.",
   "parameters": [
     {"id":"release-sha","format":"text","description":"Expected SHA-256 of the release binary."},
     {"id":"llm-url","format":"text","description":"Chat API base including /v1."},
@@ -41,6 +41,7 @@
               {"name":"FAMILIAR_SHA256","value":"{{release-sha}}"},
               {"name":"FAMILIAR_LISTEN","value":"0.0.0.0:8787"},
               {"name":"FAMILIAR_DB","value":"/data/familiar.db"},
+              {"name":"FAMILIAR_CORES3_OTA","value":"/opt/familiar/cores3.ota"},
               {"name":"FAMILIAR_TLS_CERT","value":"/data/tls/cert.pem"},
               {"name":"FAMILIAR_TLS_KEY","value":"/data/tls/key.pem"},
               {"name":"FAMILIAR_TOKEN_FILE","value":"/data/familiar.token"}

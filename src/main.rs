@@ -87,6 +87,9 @@ pub struct Serve {
     tls_key: Option<PathBuf>,
     #[arg(long, env = "FAMILIAR_DB", default_value = "data/familiar.db")]
     database: PathBuf,
+    /// Read-only signed CoreS3 firmware package. Omit to disable updates.
+    #[arg(long, env = "FAMILIAR_CORES3_OTA")]
+    cores3_ota: Option<PathBuf>,
     /// Base URL including /v1.
     #[arg(long, env = "FAMILIAR_LLM_URL")]
     llm: String,

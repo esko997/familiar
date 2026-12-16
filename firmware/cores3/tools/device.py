@@ -108,6 +108,9 @@ def main():
     with serial.Serial(
         args.port, 115200, timeout=0.5, write_timeout=5, exclusive=True
     ) as port:
+        # The USB Serial/JTAG interface can miss the first command on a
+        # rapid reopen, especially after a screen capture. Never replay taps.
+        time.sleep(0.25)
         info = identify(port)
         if args.action == "info":
             print(info)

@@ -9,7 +9,8 @@ any device that can send HTTPS requests.
 The [CoreS3 companion](firmware/cores3/README.md) is a standalone Wi-Fi client.
 Hold the touchscreen to speak, release to ask and tap to interrupt playback.
 Double-tap to [choose a companion](firmware/cores3/README.md#choose-a-companion),
-preview its voice and adjust the volume.
+preview its voice, adjust the volume or install a
+[signed Wi-Fi update](firmware/cores3/README.md#firmware-updates).
 
 [![Ready, hold to talk](firmware/cores3/docs/ready.png)](firmware/cores3/README.md)
 [![Moss in Settings](firmware/cores3/docs/moss.png)](firmware/cores3/README.md#choose-a-companion)
@@ -148,6 +149,8 @@ before commit, a retry can repeat inference.
 | GET /v1/conversations/{id} | Recent exchanges, earliest first |
 | POST /v1/turns | JSON, maximum 8192 bytes of user text |
 | POST /v1/audio/transcriptions | Raw WAV body up to 4 MiB, returns JSON with text |
+| GET /v1/firmware/cores3 | Signed 128-byte CoreS3 release header, 404 when unconfigured or unpublished |
+| GET /v1/firmware/cores3/image | CoreS3 application bytes, up to 2 MiB |
 | POST /v1/audio/speech | JSON with `text` up to 2048 bytes and optional `voice` from `voice_choices`, returns WAV |
 
 The server accepts one chat request and one speech operation concurrently.

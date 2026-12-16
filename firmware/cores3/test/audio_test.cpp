@@ -1,4 +1,5 @@
 #include "../src/audio.h"
+#include "../src/ota.h"
 #include "../src/picker.h"
 #include "../src/profiles.h"
 #include <cassert>
@@ -35,6 +36,28 @@ int main(int argc, char **argv) {
     assert(pickAt(key.x, key.y + key.h) != key.action);
   }
   assert(pickAt(160, 110) == Pick::None && pickAt(-1, 215) == Pick::None);
+  assert(pickAt(49, 22) == Pick::Updates);
+  assert(pickAt(270, 22) == Pick::Mute);
+  assert(pickAt(219, 22) == Pick::None);
+  assert(pickAt(270, 52) == Pick::None);
+  assert(updateAt(200, 200) == UpdateButton::Action);
+  assert(updateAt(120, 210) == UpdateButton::Back);
+  assert(updateAt(133, 220) == UpdateButton::None);
+  assert(updateAt(200, 170) == UpdateButton::None);
+  uint8_t manifest[ota::headerSize] = {};
+  memcpy(manifest, "FAM3OTA1", 8);
+  manifest[11] = 1;
+  manifest[14] = 4;
+  manifest[48] = 71;
+  assert(ota::wellFormed(manifest, 128, 1024));
+  assert(!ota::wellFormed(manifest, 128, 1023));
+  for (size_t len = 0; len < 128; ++len)
+    assert(!ota::wellFormed(manifest, len, 1024));
+  for (int i : {0, 8, 12, 48, 127}) {
+    manifest[i] ^= 0xff;
+    assert(!ota::wellFormed(manifest, 128, 1024));
+    manifest[i] ^= 0xff;
+  }
   using namespace audio;
   Clip out;
   uint8_t bytes[96] = {};

@@ -27,7 +27,9 @@ saved exchange intact.
 
 **Double-tap** while the companion is idle or dozing. Keep both taps brief.
 The arrows cycle through the four companions. The speaker buttons change
-volume from 0 to 10. At zero the screen still shows the answer.
+volume from 0 to 10. Tap the volume indicator at the top right to mute or
+restore the previous level while editing. At zero the screen still shows
+the answer. Use **Save** to keep your changes.
 
 | Orbit · Heart | Moss · Emma |
 | --- | --- |
@@ -46,7 +48,10 @@ volume 5.
 
 ## Install
 
-Update the Familiar server to 0.2.0 or later for voice selection.
+Use Familiar server 0.3.0 or later for wireless updates. For a new device,
+[prepare the signing key](#prepare-a-signing-key) **before** the first USB
+build if you want to update over Wi-Fi. Omitting the key builds USB-only
+firmware.
 Use a CoreS3 with 16 MiB flash and 8 MiB quad-SPI PSRAM, a data-capable USB-C
 cable, Python 3 and PlatformIO Core. The commands below run in
 `firmware/cores3` on Linux. Select the board's USB serial path explicitly.
@@ -145,14 +150,83 @@ built-in fonts work best with English text.
 
 ## Firmware updates
 
-Version 0.2.0 requires USB for firmware installation. After provisioning,
-ordinary conversations and voice previews work over Wi-Fi.
+Double-tap the screen. Save or discard any pending volume and character
+edits first. Choose **Updates → Check**. If a newer signed version appears,
+tap **Install** or choose **Back** to keep your current version. Keep power
+connected during installation. The board will also accept an install on
+battery with at least 30% charge.
 
-The current 16 MiB build reserves two 6.25 MiB application slots and an OTA
-data partition. A future wireless updater could download a signed image over
-HTTPS into the inactive slot and test the next boot before accepting it.
-The Arduino core in this build accepts pending images early by default.
-A future updater should defer acceptance until local startup checks pass and
-test [rollback](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-reference/system/ota.html#app-rollback)
-on hardware. A temporary Wi-Fi outage should still allow a healthy build to
-start.
+![The CoreS3 showing an available firmware update](docs/available.png)
+![The settings screen with audio muted](docs/muted.png)
+
+The board restarts after installation. Your Wi-Fi, Familiar access, character
+and volume stay in flash. The active thread ID lives in RAM, so the next
+question starts a new chat. Existing history stays on the server.
+
+### Prepare a signing key
+
+Run these commands once on the signing workstation from `firmware/cores3`.
+Keep a protected backup of the private key. The board only receives the
+public key. A lost private key or a change of trust requires USB access.
+A device running firmware before 0.3.0 also needs a one-time USB update.
+
+```sh
+umask 077
+mkdir -p "$HOME/.config/familiar"
+key="$HOME/.config/familiar/cores3-signing.pem"
+( set -C; openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 > "$key" ) &&
+  python3 tools/ota.py prepare "$key"
+```
+
+For an existing key, run only the `prepare` command after setting `key`.
+The generated `src/ota_key.h` is ignored by Git. A remote builder needs
+that header alongside the source. Keep the private key off remote build hosts.
+Build and install over USB as described above. Look for `ota=1` in USB
+`info`. Do not overwrite OTA slot metadata on a running system as part
+of a routine wireless update.
+
+### Publish a new version
+
+1. Increase `FAMILIAR_VERSION` in `platformio.ini` using three integer
+   components in the range 0–255. Keep the partition table and bootloader
+   compatible. Prepare the same public key and build the new app.
+2. Test and sign the exact app on the workstation. The tool checks the
+   image type, embedded public key and version and refuses to overwrite an
+   existing output file.
+
+```sh
+python3 test/ota_test.py
+pio run -e cores3 -j 4
+key="$HOME/.config/familiar/cores3-signing.pem"
+python3 tools/ota.py sign "$key" .pio/build/cores3/firmware.bin release.ota
+sha256sum release.ota
+```
+
+3. Copy the signed package privately to a temporary file in the server's
+   release directory. Verify the checksum and atomically rename it to
+   `cores3.ota`. Switchyard template revision 5 already selects
+   `/opt/familiar/cores3.ota`. For a native service set `--cores3-ota PATH`
+   or `FAMILIAR_CORES3_OTA` to the file path. For containers, mount the
+   directory read-only so a replacement becomes visible. No restart is
+   needed to replace a package.
+4. Run **Updates → Check → Install** on the board. After reboot, verify
+   the installed version. USB diagnostics also report the active `slot`
+   and `pending=0` after successful startup.
+
+### What gets verified
+
+The service exposes two authenticated GET routes over the existing HTTPS
+connection. The device checks a 128-byte header from `/v1/firmware/cores3`.
+It verifies an ECDSA P-256 signature over the board and format identifier,
+version, length and SHA-256 digest. It offers only newer versions. Install
+fetches `/v1/firmware/cores3/image` into the existing 2 MiB audio buffer.
+A changed file or interrupted download fails verification before flashing.
+
+The 16 MiB build has two 6.25 MiB slots. The updater writes to the inactive
+slot and selects it only after ESP-IDF validates the image. The new app
+defers Arduino's early acceptance until the first frame, touch, display
+dimensions, credentials and local allocations pass startup checks. A failed
+check or reset before acceptance triggers [ESP-IDF rollback](https://docs.espressif.com/projects/esp-idf/en/v4.4.7/esp32s3/api-reference/system/ota.html#app-rollback).
+A 30-second timer requests a reset if setup stalls. Wi-Fi availability is
+independent of this check. Keep USB recovery available. These application
+checks do not enable hardware secure boot or flash encryption.

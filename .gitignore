@@ -24,3 +24,6 @@ __pycache__/
 *.map
 *.local.json
 *.ppm
+
+/firmware/cores3/src/ota_key.h
+*.ota

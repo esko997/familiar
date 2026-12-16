@@ -2,6 +2,8 @@
 
 enum class Pick {
   None,
+  Updates,
+  Mute,
   Previous,
   Next,
   Quieter,
@@ -26,8 +28,21 @@ constexpr Key keys[] = {
 } // namespace picker_ui
 
 static inline Pick pickAt(int x, int y) {
+  if (x >= 0 && x < 100 && y >= 0 && y < 52)
+    return Pick::Updates;
+  if (x >= 220 && x < 320 && y >= 0 && y < 52)
+    return Pick::Mute;
   for (const auto &key : picker_ui::keys)
     if (x >= key.x && x < key.x + key.w && y >= key.y && y < key.y + key.h)
       return key.action;
   return Pick::None;
+}
+
+enum class UpdateButton { None, Back, Action };
+static inline UpdateButton updateAt(int x, int y) {
+  if (y < 172 || y >= 240 || x < 0 || x >= 320)
+    return UpdateButton::None;
+  return x < 130    ? UpdateButton::Back
+         : x >= 138 ? UpdateButton::Action
+                    : UpdateButton::None;
 }

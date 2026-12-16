@@ -101,6 +101,8 @@ def daemon(base, folder):
         [
             BIN,
             "serve",
+            "--cores3-ota",
+            folder / "cores3.ota",
             "--database",
             folder / "history.db",
             "--llm",
@@ -245,6 +247,8 @@ def configure_tls(folder, base):
                 "127.0.0.1:0",
                 "--llm",
                 base,
+                "--cores3-ota",
+                folder / "cores3.ota",
                 "--database",
                 folder / "bad.db",
             ],
@@ -296,6 +300,29 @@ def check(folder, base, *, tls):
         request("/health", token=False)
         request("/ready", token=False)
         request("/v1/status", token=False, code=401)
+        feed = "/v1/firmware/cores3"
+        package = folder / "cores3.ota"
+        for route in (feed, feed + "/image"):
+            request(route, token=False, code=401)
+            request(route, code=404)
+        image = b"sample firmware"
+        header = (b"FAM3OTA1" + bytes(4) + len(image).to_bytes(4, "big")).ljust(
+            128, b"\0"
+        )
+        for bad in (
+            b"",
+            header + image[:-1],
+            header + image + b"x",
+            b"wrong" + header[5:] + image,
+            header[:12] + b"\xff" * 4 + header[16:],
+        ):
+            package.write_bytes(bad)
+            request(feed, code=502)
+        package.write_bytes(header + image)
+        assert request(feed) == header
+        assert request(feed + "/image") == image
+        request(feed, {}, code=405)
+        package.unlink()
         request("/v1/turns", {"text": "ignored"}, token=False, code=401)
         request("/v1/turns", {"text": " "}, code=400)
         request("/v1/turns", {"text": "x" * 8193}, code=400)

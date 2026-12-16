@@ -6,7 +6,10 @@
 namespace {
 Companion face;
 Choice chosen, draft;
+uint8_t restoreVolume = 5;
 DoubleTap taps;
+ota::Page updatePage = ota::Page::Closed;
+String updateLine;
 bool menu = false, previewPlaying = false, previewPending = false,
      discardPreview = false;
 uint32_t previewStart = 0;
@@ -56,8 +59,10 @@ void openPicker() {
   taps.clear();
   pendingPress = false;
   draft = chosen;
+  restoreVolume = chosen.volume ? chosen.volume : 5;
   notice = "";
   menu = true;
+  updatePage = ota::Page::Closed;
   entered = millis();
   M5.Display.setBrightness(140);
 }
@@ -84,6 +89,23 @@ void pick(Pick action) {
   const bool stopping = previewPlaying || previewPending;
   stopPreview();
   switch (action) {
+  case Pick::Updates:
+    if (busy)
+      break;
+    if (draft.packed() != chosen.packed()) {
+      notice = "Save first";
+      break;
+    }
+    updatePage = ota::Page::Idle;
+    updateLine = ota::enabled() ? "Check for updates" : "USB setup required";
+    break;
+  case Pick::Mute:
+    if (draft.volume) {
+      restoreVolume = draft.volume;
+      draft.volume = 0;
+    } else
+      draft.volume = restoreVolume;
+    break;
   case Pick::Previous:
     draft.step(-1);
     break;
@@ -135,6 +157,7 @@ void pick(Pick action) {
     break;
   }
   case Pick::Cancel:
+    updatePage = ota::Page::Closed;
     menu = false;
     if (verified)
       show(Mode::Ready, "Hold to talk");
@@ -144,6 +167,46 @@ void pick(Pick action) {
   case Pick::None:
     break;
   }
+}
+bool menuTouch(int x, int y) {
+  using ota::Page;
+  if (updatePage == Page::Closed) {
+    Pick action = pickAt(x, y);
+    pick(action);
+    return action != Pick::None;
+  }
+  auto key = updateAt(x, y);
+  if (busy || key == UpdateButton::None)
+    return false;
+  if (key == UpdateButton::Back) {
+    updatePage = Page::Closed;
+    entered = millis();
+    return true;
+  }
+  const bool installing = updatePage == Page::Available;
+  // A second tap on Check must never accidentally approve installation.
+  if (installing && millis() - entered < 1000)
+    return false;
+  entered = millis();
+  updatePage = Page::Idle;
+  if (!ota::enabled() || !WiFi.isConnected()) {
+    updateLine = ota::enabled() ? "Offline" : "USB setup required";
+    return true;
+  }
+  if (installing && M5.Power.getVBUSVoltage() < 4200 &&
+      M5.Power.getBatteryLevel() < 30) {
+    updateLine = "Connect power first";
+    return true;
+  }
+  Request request{installing ? Job::FirmwareInstall : Job::FirmwareCheck,
+                  chosen, 0};
+  if (xQueueSend(requests, &request, 0)) {
+    busy = true;
+    updatePage = installing ? Page::Downloading : Page::Checking;
+    updateLine = installing ? "Downloading..." : "Checking...";
+  } else
+    updateLine = "Try again";
+  return true;
 }
 void previewResult(const Update &update) {
   previewPending = false;
@@ -166,6 +229,13 @@ void handleUpdates() {
   Update update;
   while (xQueueReceive(updates, &update, 0)) {
     busy = !update.done;
+    if (update.page != ota::Page::Closed) {
+      updateLine = update.message;
+      updatePage = update.page;
+      entered = millis();
+      Serial.printf("UPDATE %u %s\n", unsigned(updatePage), update.message);
+      continue;
+    }
     if (previewPending) {
       previewResult(update);
       continue;
@@ -291,7 +361,7 @@ void touch() {
   auto detail = M5.Touch.getDetail();
   if (menu) {
     if (detail.wasPressed())
-      pick(pickAt(detail.x, detail.y));
+      menuTouch(detail.x, detail.y);
     return;
   }
   if (detail.wasPressed()) {
@@ -352,19 +422,21 @@ void connection() {
 
 void command() {
   if (!strcmp(usb, "info")) {
-    Serial.printf("FAMILIAR %s board=%d state=%s wifi=%d verified=%d mic=%d "
-                  "speaker=%d touch=%d rtc=%d psram=%u heap=%u busy=%d "
-                  "lcd=%dx%d rotation=%u menu=%d selected=%u volume=%u "
-                  "current=%u level=%u preview=%d\n",
-                  FAMILIAR_VERSION, int(M5.getBoard()), label(mode),
-                  int(WiFi.isConnected()), verified, int(M5.Mic.isEnabled()),
-                  int(M5.Speaker.isEnabled()), int(M5.Touch.isEnabled()),
-                  int(M5.Rtc.isEnabled()), ESP.getPsramSize(),
-                  ESP.getFreeHeap(), busy, M5.Display.width(),
-                  M5.Display.height(), unsigned(M5.Display.getRotation()), menu,
-                  chosen.index, chosen.volume,
-                  menu ? draft.index : chosen.index,
-                  menu ? draft.volume : chosen.volume, previewPlaying);
+    Serial.printf(
+        "FAMILIAR %s board=%d state=%s wifi=%d verified=%d mic=%d "
+        "speaker=%d touch=%d rtc=%d psram=%u heap=%u busy=%d "
+        "lcd=%dx%d rotation=%u menu=%d selected=%u volume=%u "
+        "current=%u level=%u preview=%d "
+        "ota=%d page=%u slot=%s pending=%d\n",
+        FAMILIAR_VERSION, int(M5.getBoard()), label(mode),
+        int(WiFi.isConnected()), verified, int(M5.Mic.isEnabled()),
+        int(M5.Speaker.isEnabled()), int(M5.Touch.isEnabled()),
+        int(M5.Rtc.isEnabled()), ESP.getPsramSize(), ESP.getFreeHeap(), busy,
+        M5.Display.width(), M5.Display.height(),
+        unsigned(M5.Display.getRotation()), menu, chosen.index, chosen.volume,
+        menu ? draft.index : chosen.index, menu ? draft.volume : chosen.volume,
+        previewPlaying, ota::enabled(), unsigned(updatePage), ota::slot(),
+        ota::pending());
     return;
   }
   if (mode == Mode::Listening || busy) {
@@ -377,8 +449,7 @@ void command() {
   }
   if (menu) {
     int x, y;
-    if (sscanf(usb, "pick %d %d", &x, &y) == 2 && pickAt(x, y) != Pick::None) {
-      pick(pickAt(x, y));
+    if (sscanf(usb, "pick %d %d", &x, &y) == 2 && menuTouch(x, y)) {
       Serial.println("OK");
     } else
       Serial.println("REJECTED");
@@ -445,6 +516,7 @@ void setup() {
   Serial.setRxBufferSize(8192);
   Serial.setTxBufferSize(4096);
   Serial.begin(115200);
+  ota::startup();
   auto cfg = M5.config();
   cfg.serial_baudrate = 0;
   cfg.internal_imu = false;
@@ -460,6 +532,7 @@ void setup() {
   if (!sound || !face.begin() || !requests || !updates ||
       xTaskCreatePinnedToCore(serviceTask, "familiar", 16384, nullptr, 1,
                               nullptr, 0) != pdPASS) {
+    ota::confirm(false);
     M5.Display.fillScreen(TFT_BLACK);
     M5.Display.drawString("Memory error", 10, 100);
     for (;;) {
@@ -476,6 +549,7 @@ void setup() {
   }
   configured = loadSettings();
   if (!configured) {
+    ota::confirm(false);
     show(Mode::Setup, "Set up over USB");
     return;
   }
@@ -504,9 +578,13 @@ void loop() {
       pick(Pick::Cancel);
     else if (now - lastFrame >= 65) {
       lastFrame = now;
-      auto &profile = profiles[draft.index];
-      face.picker(draft.index, draft.volume, profile.name, profile.voice,
-                  notice);
+      if (updatePage != ota::Page::Closed)
+        face.firmware(updatePage, updateLine);
+      else {
+        auto &profile = profiles[draft.index];
+        face.picker(draft.index, draft.volume, profile.name, profile.voice,
+                    notice);
+      }
     }
     delay(2);
     return;
@@ -520,6 +598,11 @@ void loop() {
     lastFrame = now;
     face.render(mode, now - entered, message, meter,
                 verified && WiFi.isConnected(), chosen.index);
+    // Reaching the loop with a provisioned board and a drawn frame is a
+    // local health check. A Wi-Fi or service outage must not cause rollback.
+    if (ota::pending())
+      ota::confirm(configured && M5.Touch.isEnabled() &&
+                   M5.Display.width() == 320 && M5.Display.height() == 240);
   }
   delay(2);
 }

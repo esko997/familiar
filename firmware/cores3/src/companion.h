@@ -1,4 +1,5 @@
 #pragma once
+#include "ota.h"
 #include <Arduino.h>
 #include <M5Unified.h>
 
@@ -33,5 +34,6 @@ public:
               bool online, uint8_t index);
   void picker(uint8_t index, uint8_t volume, const char *name,
               const char *voice, const char *notice);
+  void firmware(ota::Page page, const String &line);
   void screenshot();
 };

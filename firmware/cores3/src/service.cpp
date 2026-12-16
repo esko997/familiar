@@ -73,11 +73,18 @@ void sendUpdate(Mode mode, const char *message, bool done = false) {
   strlcpy(e.message, message, sizeof e.message);
   xQueueSend(updates, &e, portMAX_DELAY);
 }
+void firmwareUpdate(ota::Page page, const char *message, bool done = true) {
+  Update e{};
+  e.page = page;
+  e.done = done;
+  strlcpy(e.message, message, sizeof e.message);
+  xQueueSend(updates, &e, portMAX_DELAY);
+}
 void fail(const char *message) { sendUpdate(Mode::Error, message, true); }
 
 const char *failure;
 int call(const char *path, const uint8_t *body = nullptr, size_t len = 0,
-         bool wavIn = false, bool wavOut = false) {
+         bool wavIn = false, bool binaryOut = false) {
   failure = "Wi-Fi disconnected";
   if (!WiFi.isConnected())
     return 0;
@@ -99,10 +106,10 @@ int call(const char *path, const uint8_t *body = nullptr, size_t len = 0,
   int got = 0;
   if (status == 200) {
     int size = http.getSize();
-    size_t cap = wavOut ? audio::capacity : jsonLimit;
+    size_t cap = binaryOut ? audio::capacity : jsonLimit;
     failure = "Reply too large";
     if (size > 0 && size_t(size) <= cap) {
-      Sink sink(wavOut ? sound : jsonBuffer, cap);
+      Sink sink(binaryOut ? sound : jsonBuffer, cap);
       got = http.writeToStream(&sink);
       if (got != size) {
         failure = "Incomplete response";
@@ -113,6 +120,8 @@ int call(const char *path, const uint8_t *body = nullptr, size_t len = 0,
     failure = "Check Familiar token";
   else if (status == 429)
     failure = "Busy! Please try again";
+  else if (status == 404 && !strncmp(path, "/v1/firmware/", 13))
+    failure = "No release published";
   else if (status == 404) {
     conversation[0] = 0;
     failure = "Chat expired. Try again";
@@ -165,6 +174,41 @@ String passage(const char *raw) {
 
 void process(Request req) {
   StaticJsonDocument<1024> doc;
+  if (req.job == Job::FirmwareCheck) {
+    if (!jsonBuffer || !ota::enabled()) {
+      firmwareUpdate(ota::Page::Idle, "USB setup required");
+      return;
+    }
+    int got = call("/v1/firmware/cores3");
+    char version[24]{};
+    const char *error = got ? ota::inspect(jsonBuffer, got, version) : failure;
+    if (error)
+      firmwareUpdate(ota::Page::Idle, error);
+    else
+      firmwareUpdate(ota::Page::Available, version);
+    return;
+  }
+  if (req.job == Job::FirmwareInstall) {
+    // The voice task owns the PSRAM audio buffer until this job is done.
+    int got = call("/v1/firmware/cores3/image", nullptr, 0, false, true);
+    if (!got) {
+      firmwareUpdate(ota::Page::Idle, failure);
+      return;
+    }
+    if (!ota::matches(sound, got)) {
+      firmwareUpdate(ota::Page::Idle, "Image mismatch");
+      return;
+    }
+    firmwareUpdate(ota::Page::Writing, "Installing...", false);
+    if (!ota::install(sound, got)) {
+      firmwareUpdate(ota::Page::Idle, "Install failed");
+      return;
+    }
+    firmwareUpdate(ota::Page::Restarting, "Restarting...", false);
+    delay(900);
+    esp_restart();
+    return;
+  }
   if (!jsonBuffer) {
     fail("Out of memory");
     return;

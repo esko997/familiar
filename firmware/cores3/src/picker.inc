@@ -18,16 +18,23 @@ void Companion::picker(uint8_t index, uint8_t volume, const char *name,
   };
 
   // Name and position in the character carousel.
-  rect(0, 0, 160, 16, ink);
+  rect(0, 0, 160, 17, ink);
+  bevel(2, 2, 45, 18, 3, accent);
+  bevel(3, 3, 43, 16, 2, panel);
   image.setFont(&fonts::Font2);
   image.setTextSize(1);
-  image.setTextDatum(middle_left);
+  image.setTextDatum(middle_center);
   image.setTextColor(rgb(accent));
-  for (int i = 0; i < 3; ++i) {
-    rect(5, 4 + i * 4, 9, 1, accent);
-    rect(i == 1 ? 10 : 6, 3 + i * 4, 3, 3, accent);
-  }
-  image.drawString("SETTINGS", 36, 16);
+  image.drawString("Updates", 49, 22);
+  image.setTextColor(rgb(cream));
+  bevel(111, 2, 47, 18, 3, volume ? gold : edge);
+  bevel(112, 3, 45, 16, 2, panel);
+  char level[16];
+  if (volume)
+    snprintf(level, sizeof level, "Volume %u/10", volume);
+  else
+    strcpy(level, "Muted");
+  image.drawString(level, 269, 15);
   image.setTextDatum(middle_center);
   image.setFont(&fonts::Font0);
   image.setTextSize(2);
@@ -35,9 +42,9 @@ void Companion::picker(uint8_t index, uint8_t volume, const char *name,
   image.drawString(name, 160, 12);
   for (int i = 0; i < 4; ++i)
     rect(67 + 7 * i, 12, 5, 2, i == index ? accent : shade);
-  speaker(115, 8, volume ? gold : edge);
+  speaker(115, 15, volume ? gold : edge);
   for (int i = 0; i < 10; ++i)
-    rect(126 + 3 * i, 5, 2, 6, i < volume ? gold : shade);
+    rect(125 + 3 * i, 12, 2, 5, i < volume ? gold : shade);
 
   rect(0, 94, 160, 26, ink);
   for (const auto &key : picker_ui::keys) {
@@ -89,5 +96,50 @@ void Companion::picker(uint8_t index, uint8_t volume, const char *name,
       }
     }
   }
+  image.pushSprite(0, 0);
+}
+
+void Companion::firmware(ota::Page page, const String &line) {
+  using ota::Page;
+  bool available = page == Page::Available;
+  bool locked = !available && page != Page::Idle;
+  scene(millis() * .001f, 0);
+  bevel(6, 6, 148, 76, 5, shade);
+  bevel(7, 7, 146, 74, 5, ink);
+  image.setTextDatum(middle_center);
+  image.setFont(&fonts::Font0);
+  image.setTextSize(2);
+  image.setTextColor(rgb(aqua));
+  image.drawString("FIRMWARE", 160, 34);
+  image.setFont(&fonts::Font2);
+  image.setTextSize(1);
+  image.setTextColor(rgb(cream));
+  image.drawString("Installed   " FAMILIAR_VERSION, 160, 59);
+  rect(16, 38, 128, 1, shade);
+  image.setFont(&fonts::Font0);
+  image.setTextSize(2);
+  String status = available ? "New version " + line : line;
+  if (image.textWidth(status) > 270) {
+    image.setFont(&fonts::Font2);
+    image.setTextSize(1);
+  }
+  image.setTextColor(rgb(available ? gold : cream));
+  image.drawString(status, 160, 103);
+  image.setFont(&fonts::Font2);
+  image.setTextSize(1);
+  image.setTextColor(rgb(0xafc8f0));
+  image.drawString(locked      ? "Keep power connected"
+                   : available ? "Install restarts your companion"
+                               : "Updates come from Familiar",
+                   160, 138);
+  auto key = [&](int x, int w, const char *title, bool primary) {
+    bevel(x, 88, w, 29, 4, locked ? shade : primary ? aqua : cream);
+    image.setFont(&fonts::Font0);
+    image.setTextSize(2);
+    image.setTextColor(rgb(locked ? 0xaab9d3 : ink));
+    image.drawString(title, 2 * x + w, 205);
+  };
+  key(3, 60, "Back", false);
+  key(71, 86, locked ? "Wait" : available ? "Install" : "Check", true);
   image.pushSprite(0, 0);
 }
