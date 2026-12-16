@@ -49,14 +49,14 @@ address. For HTTPS, generate the pair above in `$PWD/data` and add
 to the Podman run options.
 
 ```sh
-podman build -t localhost/familiar:0.3.0 .
+podman build -t localhost/familiar:0.4.0 .
 target/release/familiar init --token-file "$PWD/data/familiar.token"
 podman run --rm --cap-drop all --security-opt no-new-privileges \
   -p 127.0.0.1:8787:8787 -v "$PWD/data:/data:Z" \
   -e FAMILIAR_LLM_URL="$LLM_URL" \
   -e FAMILIAR_STT_URL=http://host.containers.internal:8881/v1 \
   -e FAMILIAR_TTS_URL=http://host.containers.internal:8880/v1 \
-  localhost/familiar:0.3.0
+  localhost/familiar:0.4.0
 ```
 
 ## Switchyard
@@ -69,8 +69,16 @@ runs as root in a rootless user namespace, maps to the operator account and
 drops all Linux capabilities.
 
 The template ID is `familiar`. Each deployed instance needs a different ID.
-Revision 5 adds a read-only feed for [signed CoreS3 updates](../firmware/cores3/README.md#firmware-updates)
-with Familiar 0.3.0. Publish the signed file as `cores3.ota` in the existing
+Revision 6 supports [optional web search](../README.md#web-search) with
+Familiar 0.4.0. Set `search-url` to a trusted SearXNG endpoint ending in
+`/search` with JSON enabled. Use `off` (the default) to disable it. Set
+`timezone` to the operator's IANA zone, default UTC. No inbound search port
+is required. When moving the service, verify the new host can reach SearXNG
+and test a current question. The database gains an additive `turn_sources`
+table at startup. Back it up with the rest of the private dataset.
+
+The read-only feed for [signed CoreS3 updates](../firmware/cores3/README.md#firmware-updates)
+is unchanged. Publish the signed file as `cores3.ota` in the existing
 release mount. The service reads it on demand, so changing the package
 requires no restart. The signing key stays on the build operator's workstation.
 
@@ -94,16 +102,17 @@ Quadlet or Pod files.
    that data directory as described above.
 3. Check the SHA-256 against the actual copied file. Use absolute host paths
    for RELEASE_DIR and DATA_DIR. Use an unclaimed port and a specific private
-   address. The CLI below assumes a fresh placement with template revision 5
+   address. The CLI below assumes a fresh placement with template revision 6
    available and both speech providers on the target machine.
 
 ```sh
 switchyard spec validate - < deploy/switchyard.json
-switchyard template show familiar@5
-switchyard deploy plan --template familiar@5 --instance "$INSTANCE" \
+switchyard template show familiar@6
+switchyard deploy plan --template familiar@6 --instance "$INSTANCE" \
   --host "$HOST" --address http="$ADDRESS" --port http="$PORT" \
   --dataset release="$RELEASE_DIR" --dataset data="$DATA_DIR" \
   --param release-sha="$SHA" --param llm-url="$LLM_URL" \
+  --param search-url="${SEARXNG_URL:-off}" --param timezone="${FAMILIAR_TIMEZONE:-UTC}" \
   --param stt-url=http://host.containers.internal:8881/v1 \
   --param tts-url=http://host.containers.internal:8880/v1
 ```
@@ -130,7 +139,7 @@ familiar status
 ### Updating and relocating
 
 Use `switchyard deploy refresh-plan INSTANCE --param NAME=VALUE` for
-`llm-url`, `model`, `stt-url` or `tts-url`. Inspect the diff and restart
+`llm-url`, `model`, `search-url`, `timezone`, `stt-url` or `tts-url`. Inspect the diff and restart
 effect before running `refresh-apply`. Podman's host.containers.internal name
 addresses services on the same host. If moving just Familiar, switch the two
 speech URLs to the original host's reachable addresses and test them from

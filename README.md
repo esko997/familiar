@@ -2,8 +2,8 @@
 
 A personal assistant with a Rust daemon, a command line client and a stdio MCP
 server. All three ship in one executable. The daemon owns the SQLite store and
-talks to an OpenAI-compatible chat server, with optional Whisper and Kokoro
-services. Start a thread from the CLI and continue it from an MCP client or
+talks to an OpenAI-compatible chat server. It supports Whisper, Kokoro and
+[web search through SearXNG](#web-search). Start a thread from the CLI and continue it from an MCP client or
 any device that can send HTTPS requests.
 
 The [CoreS3 companion](firmware/cores3/README.md) is a standalone Wi-Fi client.
@@ -48,7 +48,7 @@ familiar status
 With `--ca-cert` or `FAMILIAR_CA_CERT`, the client requires HTTPS, uses that
 certificate as its only trust anchor and checks the URL's hostname or IP.
 This setting affects only the Familiar CLI and MCP client. The daemon's
-connections to model and audio providers use the schemes in their own URLs.
+connections to model, search and audio providers use the schemes in their own URLs.
 
 Keep Familiar private and use HTTPS across the network. A bearer token grants
 access to the entire personal store. Plain HTTP exposes tokens, text and audio
@@ -73,13 +73,14 @@ daemon or open another port.
 
 | Tool | Arguments | Effect |
 | --- | --- | --- |
-| `familiar_status` | none | Reports the version, model and configured audio providers |
+| `familiar_status` | none | Reports the version, model, timezone and configured search and audio providers |
 | `familiar_conversations` | none | Lists up to 50 recent threads with counts and Unix timestamps |
 | `familiar_history` | `conversation_id` | Reads the last 50 exchanges in chronological order |
 | `familiar_ask` | `text`, optional `conversation_id`, `request_id` | Sends a prompt and saves a complete exchange |
 
-Treat returned model text as content. The service cannot run shell commands or
-invoke tools. Model context is limited to the most recent eight complete
+Treat model output and source metadata as untrusted content. Familiar can use
+one read-only search per question when enabled. It cannot run shell commands.
+Model context is limited to the most recent eight complete
 exchanges in the selected conversation. This version supports batch audio.
 Real-time streaming and long-term semantic memory are future work.
 
@@ -122,6 +123,47 @@ Omit either speech provider to disable that path. Set `FAMILIAR_MODEL` to overri
 `qwen4-35b-a3b-avalon` or `FAMILIAR_VOICE` to override `af_heart`.
 See `familiar serve --help` for flags.
 
+## Web search
+
+Ask “What are today's top news stories?” or “Search the web for the latest
+Rust release.” Search works through the CoreS3, CLI, REST and
+`familiar_ask` without changing the device firmware.
+
+To enable it, set these variables **on the daemon** and restart it. Use your
+own endpoint with [SearXNG JSON output](https://docs.searxng.org/dev/search_api.html)
+enabled. The chat provider must support JSON Schema structured responses.
+
+```sh
+export FAMILIAR_SEARXNG_URL=https://search.example/search
+export FAMILIAR_TIMEZONE=America/New_York
+```
+
+The equivalent serve options are `--searxng-url` and `--timezone`. The defaults
+are search off and UTC. Run `familiar status` to check `search_configured`
+and `timezone`. The status flag indicates configuration only.
+
+With search enabled, a short model call uses the current question and local
+clock to choose news, general search or a direct answer. That decision
+does not receive previous messages. Familiar sends a generated keyword query
+and filters to the configured endpoint. SearXNG may forward keywords to public
+search engines. Keep sensitive information out of search questions. Say
+“don't search” to keep a specific question off the web. Omit the search URL
+to disable all web lookups.
+
+A daily news request filters for results with a reported age or timestamp
+within the past 24 hours. Availability depends on the engines. Familiar uses
+up to six distinct results and summarizes titles and snippets. It does not
+visit the linked pages. If search fails or finds nothing suitable, it tells
+you. The answer can still contain mistakes.
+
+For the evidence behind a briefing, run `familiar list`, then
+`familiar history CONVERSATION_UUID`. The `sources` array lists the results
+provided to the model. Each has a title, URL, publisher and, when available,
+a UTC publication time. Relative ages yield approximate timestamps. The
+array can include stories omitted from a short spoken reply. Snippets and
+search plans are transient. Retrying an already saved request returns its
+original answer and sources.
+
 ## HTTP contract
 
 Use `Authorization: Bearer <token>` for every `/v1` route. The unauthenticated
@@ -136,7 +178,7 @@ Authorization: Bearer <token>
 {"text":"Give me a dreamy chord.","request_id":"demo-1"}
 ```
 
-The response contains `turn_id`, `conversation_id` and `text`. Supply the
+The response contains `turn_id`, `conversation_id`, `text` and optional `sources`. Supply the
 returned `conversation_id` in subsequent requests. The optional retry key is
 global to this personal instance. Repeat the same input with the same key to
 retrieve a committed answer, including after restart. A different input returns
@@ -156,7 +198,8 @@ before commit, a retry can repeat inference.
 The server accepts one chat request and one speech operation concurrently.
 Busy requests return 429. Missing conversations return 404. Unconfigured
 providers return 503, provider failures return 502 and timeouts return 504.
-The default upstream timeout is 60 seconds. Status does not guarantee provider
+A selected search that fails produces a short spoken explanation.
+The default overall chat timeout is 60 seconds. Status does not guarantee provider
 reachability. Verify an actual exchange after changing providers.
 
 ## Deployment

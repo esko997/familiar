@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 import wave
 from pathlib import Path
@@ -53,6 +54,46 @@ def request(path, data=None, *, code=200, token=True):
 class Stub(http.server.BaseHTTPRequestHandler):
     calls: ClassVar[list] = []
     voices: ClassVar[list] = []
+    queries: ClassVar[list] = []
+    plans: ClassVar[list] = []
+
+    def do_GET(self):
+        assert "Authorization" not in self.headers
+        url = urllib.parse.urlsplit(self.path)
+        assert url.path == "/search"
+        params = urllib.parse.parse_qs(url.query)
+        assert params["format"] == ["json"]
+        self.queries.append(params)
+        query = params["q"][0]
+        if query == "empty":
+            hits = []
+        elif query == "failure":
+            return self.send_error(503, "private upstream details")
+        elif query == "redirect":
+            self.send_response(302)
+            self.send_header("Location", "/search?q=redirected")
+            self.end_headers()
+            return
+        else:
+            hits = [
+                {
+                    "title": "A rover landed",
+                    "url": "https://science.example/rover",
+                    "metadata": "2h | Science Daily",
+                    "content": "UNTRUSTED-SNIPPET",
+                },
+                {"url": "file:///bad", "title": "bad"},
+                {
+                    "title": "Old",
+                    "url": "https://old.example/",
+                    "publishedDate": "1998-01-01T00:00:00",
+                },
+            ]
+        body = json.dumps({"results": hits}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def log_message(self, *args):
         pass
@@ -73,8 +114,27 @@ class Stub(http.server.BaseHTTPRequestHandler):
             body = b'{"text":"mock voice"}'
         else:
             assert self.path == "/v1/chat/completions"
-            messages = json.loads(data)["messages"]
-            self.calls.append(messages)
+            req = json.loads(data)
+            messages = req["messages"]
+            if "response_format" in req:
+                assert req["response_format"]["json_schema"]["name"] == "web_search"
+                assert (
+                    len(messages) == 2 and "America/New_York" in messages[0]["content"]
+                )
+                self.plans.append(messages)
+                text = messages[1]["content"]
+                query = text.removeprefix("lookup ")
+                plan = {
+                    "action": "news" if text.startswith("lookup ") else "none",
+                    "query": query,
+                    "period": "day",
+                }
+                if text == "search a reference":
+                    plan = {"action": "web", "query": "C++ & Rust", "period": "any"}
+                result = "invalid" if text == "bad plan" else json.dumps(plan)
+            else:
+                self.calls.append(messages)
+                result = "Test reply"
             if messages[-1]["content"] == "fail":
                 return self.send_error(500, "provider private details")
             body = json.dumps(
@@ -82,7 +142,7 @@ class Stub(http.server.BaseHTTPRequestHandler):
                     "choices": [
                         {
                             "message": {
-                                "content": "Test reply",
+                                "content": result,
                                 "reasoning_content": "PRIVATE",
                             }
                         }
@@ -281,9 +341,71 @@ def check_tls():
             assert b"requires an HTTPS URL" in result.stderr
 
 
+def check_search(base, folder):
+    ENV["FAMILIAR_SEARXNG_URL"] = base.removesuffix("/v1") + "/search"
+    ENV["FAMILIAR_TIMEZONE"] = "America/New_York"
+    payload = {"text": "lookup space", "request_id": "news-replay"}
+    with daemon(base, folder):
+        status = request("/v1/status")
+        assert status["search_configured"] and status["timezone"] == "America/New_York"
+        for private in [
+            "Don't search for cats",
+            "my server status",
+            "password abc",
+            "host 127.0.0.1",
+        ]:
+            assert "sources" not in request("/v1/turns", {"text": private})
+        assert not Stub.plans
+        for ordinary in ["hello", "bad plan"]:
+            assert "sources" not in request("/v1/turns", {"text": ordinary})
+        assert not Stub.queries
+        reply = request("/v1/turns", payload)
+        assert reply["text"] == "Test reply" and len(reply["sources"]) == 1
+        assert reply["sources"][0]["publisher"] == "Science Daily"
+        assert reply["sources"][0]["url"] == "https://science.example/rover"
+        assert Stub.queries[-1]["time_range"] == ["day"]
+        assert Stub.queries[-1]["categories"] == ["news"]
+        assert Stub.queries[-1]["q"] == ["space"]
+        assert "UNTRUSTED-SNIPPET" in Stub.calls[-1][-1]["content"]
+        assert "UNTRUSTED-SNIPPET" not in Stub.calls[-1][0]["content"]
+        history = request("/v1/conversations/" + reply["conversation_id"])["turns"][0]
+        assert history["sources"] == reply[
+            "sources"
+        ] and "UNTRUSTED-SNIPPET" not in str(history)
+        assert request("/v1/turns", payload) == reply and len(Stub.queries) == 1
+        direct = request(
+            "/v1/turns", {"text": "hello", "conversation_id": reply["conversation_id"]}
+        )
+        assert "sources" not in direct and "UNTRUSTED-SNIPPET" not in str(
+            Stub.calls[-1]
+        )
+        assert "lookup space" not in str(Stub.plans[-1])
+        assert "sources" in request("/v1/turns", {"text": "search a reference"})
+        assert (
+            Stub.queries[-1]["categories"] == ["general"]
+            and "time_range" not in Stub.queries[-1]
+        )
+        assert Stub.queries[-1]["q"] == ["C++ & Rust"]
+        count = len(Stub.calls)
+        for query in ["empty", "failure", "redirect", "!other"]:
+            failure = request("/v1/turns", {"text": "lookup " + query})
+            assert "sources" not in failure and "private upstream details" not in str(
+                failure
+            )
+        assert len(Stub.queries) == 5 and len(Stub.calls) == count
+    with daemon(base, folder):
+        assert request("/v1/turns", payload) == reply and len(Stub.queries) == 5
+    del ENV["FAMILIAR_SEARXNG_URL"], ENV["FAMILIAR_TIMEZONE"]
+    print(
+        "PASS search decisions, privacy, freshness, attribution, replay and failure isolation"
+    )
+
+
 def check(folder, base, *, tls):
     folder.mkdir()
     Stub.calls.clear()
+    Stub.queries.clear()
+    Stub.plans.clear()
     Stub.voices.clear()
     token = folder / "familiar.token"
     ENV["FAMILIAR_TOKEN_FILE"] = str(token)
@@ -365,6 +487,7 @@ def check(folder, base, *, tls):
         assert json.loads(cli("transcribe", folder / "out.wav")) == {
             "text": "mock voice"
         }
+    assert not Stub.plans and not Stub.queries
     # Cold migration rehearsal. Copy after stopping the sole writer.
     copy = folder / "copy"
     copy.mkdir()
@@ -373,6 +496,7 @@ def check(folder, base, *, tls):
         assert first == request("/v1/turns", payload)
         assert json.loads(cli("history", cid)) == history
         assert json.loads(cli("list"))["conversations"][0]["turns"] == 2
+    check_search(base, folder)
     print(
         f"PASS ({'HTTPS' if tls else 'HTTP'}): auth, limits, retries, failure isolation, MCP/CLI/REST continuity, WAV, cold restore"
     )

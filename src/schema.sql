@@ -9,3 +9,9 @@ CREATE TABLE IF NOT EXISTS turns (
     created INTEGER NOT NULL DEFAULT (unixepoch())
 );
 CREATE INDEX IF NOT EXISTS turns_thread ON turns(thread,seq);
+
+-- Additive for stores created before web search. Snippets are transient.
+CREATE TABLE IF NOT EXISTS turn_sources (
+    turn_id TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
+    payload TEXT NOT NULL
+);

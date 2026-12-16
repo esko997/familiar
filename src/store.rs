@@ -1,5 +1,6 @@
 use crate::{
     Ask, Turn,
+    search::Source,
     server::{Failure, Result},
 };
 use serde_json::{Value, json};
@@ -42,7 +43,19 @@ pub async fn replay(db: &SqlitePool, ask: &Ask) -> Result<Option<Turn>> {
         {
             return Err(Failure::Conflict);
         }
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT payload FROM turn_sources WHERE turn_id=?")
+                .bind(&id)
+                .fetch_optional(db)
+                .await?;
+        let sources = stored
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|_| Failure::Database)?
+            .unwrap_or_default();
         return Ok(Some(Turn {
+            sources,
             conversation_id: thread,
             turn_id: id,
             text: answer,
@@ -51,12 +64,18 @@ pub async fn replay(db: &SqlitePool, ask: &Ask) -> Result<Option<Turn>> {
     Ok(None)
 }
 
-pub async fn create(db: &SqlitePool, ask: Ask, answer: String) -> Result<Turn> {
+pub async fn create(
+    db: &SqlitePool,
+    ask: Ask,
+    answer: String,
+    sources: Vec<Source>,
+) -> Result<Turn> {
     let starts = ask.conversation_id.is_none();
     let thread = ask
         .conversation_id
         .unwrap_or_else(|| Uuid::new_v4().to_string());
     let id = Uuid::new_v4().to_string();
+    let mut tx = db.begin().await?;
     sqlx::query(
         "INSERT INTO turns(thread,id,prompt,answer,request_key,starts_thread) VALUES (?,?,?,?,?,?)",
     )
@@ -66,9 +85,18 @@ pub async fn create(db: &SqlitePool, ask: Ask, answer: String) -> Result<Turn> {
     .bind(&answer)
     .bind(ask.request_id)
     .bind(starts)
-    .execute(db)
+    .execute(&mut *tx)
     .await?;
+    if !sources.is_empty() {
+        sqlx::query("INSERT INTO turn_sources(turn_id,payload) VALUES(?,?)")
+            .bind(&id)
+            .bind(json!(sources).to_string())
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
     Ok(Turn {
+        sources,
         conversation_id: thread,
         turn_id: id,
         text: answer,
@@ -86,8 +114,8 @@ pub async fn conversations(db: &SqlitePool) -> Result<Value> {
 }
 
 pub async fn history(db: &SqlitePool, id: &str, limit: i64) -> Result<Vec<Value>> {
-    let rows: Vec<(String, String, String, i64)> = sqlx::query_as(
-        "SELECT id,prompt,answer,created FROM turns WHERE thread=? ORDER BY seq DESC LIMIT ?",
+    let rows: Vec<(String, String, String, i64, Option<String>)> = sqlx::query_as(
+        "SELECT id,prompt,answer,created,payload FROM turns LEFT JOIN turn_sources ON turn_id=turns.id WHERE thread=? ORDER BY seq DESC LIMIT ?",
     )
     .bind(id)
     .bind(limit)
@@ -96,8 +124,16 @@ pub async fn history(db: &SqlitePool, id: &str, limit: i64) -> Result<Vec<Value>
     if rows.is_empty() {
         return Err(Failure::NotFound);
     }
-    Ok(rows.into_iter().rev().map(|(key,user,assistant,ts)|
-      json!({"turn_id":key,"user":user,"assistant":assistant,"created_at":ts})).collect())
+    rows.into_iter()
+        .rev()
+        .map(|(key, user, assistant, ts, sources)| {
+            let mut turn = json!({"turn_id":key,"user":user,"assistant":assistant,"created_at":ts});
+            if let Some(data) = sources {
+                turn["sources"] = serde_json::from_str(&data).map_err(|_| Failure::Database)?;
+            }
+            Ok(turn)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -122,7 +158,9 @@ mod tests {
                 text: format!("sample {i}"),
                 request_id: Some(i.to_string()),
             };
-            let reply = create(&db, ask, format!("answer {i}")).await.unwrap();
+            let reply = create(&db, ask, format!("answer {i}"), vec![])
+                .await
+                .unwrap();
             id = Some(reply.conversation_id);
         }
         let id = id.unwrap();

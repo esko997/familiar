@@ -1,5 +1,6 @@
 mod client;
 mod mcp;
+mod search;
 mod server;
 mod store;
 mod upstream;
@@ -93,6 +94,12 @@ pub struct Serve {
     /// Base URL including /v1.
     #[arg(long, env = "FAMILIAR_LLM_URL")]
     llm: String,
+    /// Full SearXNG /search endpoint. Omit to keep web search disabled.
+    #[arg(long, env = "FAMILIAR_SEARXNG_URL")]
+    searxng_url: Option<String>,
+    /// IANA zone for interpreting dates such as "today".
+    #[arg(long, env = "FAMILIAR_TIMEZONE", default_value = "UTC")]
+    timezone: String,
     #[arg(long, env = "FAMILIAR_MODEL", default_value = "qwen4-35b-a3b-avalon")]
     model: String,
     #[arg(long, env = "FAMILIAR_STT_URL")]
@@ -123,6 +130,8 @@ pub struct Turn {
     conversation_id: String,
     turn_id: String,
     text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sources: Vec<search::Source>,
 }
 
 pub const AUDIO_LIMIT: usize = 4 * 1024 * 1024;

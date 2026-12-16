@@ -100,6 +100,7 @@ async fn status(State(app): State<Shared>) -> Json<Value> {
     let c = &app.upstream.config;
     Json(
         json!({"name":"Familiar","voice_choices":crate::upstream::VOICES,"version":env!("CARGO_PKG_VERSION"),"model":c.model,
+        "search_configured":app.upstream.search_url.is_some(),"timezone":c.timezone,
         "transcription_configured":c.stt.is_some(),"speech_configured":c.tts.is_some()}),
     )
 }
@@ -190,8 +191,13 @@ async fn ask(State(app): State<Shared>, Json(input): Json<Ask>) -> Result<Json<T
         Some(id) => store::history(&app.db, id, 8).await?,
         None => vec![],
     };
-    let answer = app.upstream.chat(history, &input.text).await?;
-    Ok(Json(store::create(&app.db, input, answer).await?))
+    let (answer, sources) = tokio::time::timeout(
+        std::time::Duration::from_secs(app.upstream.config.timeout),
+        app.upstream.chat(history, &input.text),
+    )
+    .await
+    .map_err(|_| Failure::Timeout)??;
+    Ok(Json(store::create(&app.db, input, answer, sources).await?))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -223,12 +229,23 @@ pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
         (None, None) => None,
         _ => anyhow::bail!("HTTPS requires both --tls-cert and --tls-key"),
     };
+    let search_url = config
+        .searxng_url
+        .as_deref()
+        .map(crate::search::endpoint)
+        .transpose()?;
+    let zone = jiff::tz::TimeZone::get(&config.timezone)?;
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
     let db = store::open(&config.database).await?;
     let client = http(config.timeout, None)?;
     let app = Arc::new(App {
         db: db.clone(),
-        upstream: Providers { config, client },
+        upstream: Providers {
+            config,
+            client,
+            search_url,
+            zone,
+        },
         turns: Semaphore::new(1),
         speech: Semaphore::new(1),
         firmware: Semaphore::new(1),

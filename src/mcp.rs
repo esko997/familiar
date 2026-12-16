@@ -48,7 +48,7 @@ impl Familiar {
         output(self.api.get("/v1/status").await)
     }
     #[tool(
-        description = "Send text to the local assistant and save one exchange. Omit conversation_id for a new thread. Reuse a request_id to safely retry the same input."
+        description = "Ask Familiar and save one exchange. When search is configured, public lookups may return sources with the answer. Omit conversation_id for a new thread. Reuse a request_id to safely retry the same input."
     )]
     async fn familiar_ask(
         &self,
