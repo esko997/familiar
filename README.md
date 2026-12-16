@@ -203,6 +203,7 @@ before commit, a retry can repeat inference.
 | GET /v1/conversations/{id} | Recent exchanges, earliest first |
 | POST /v1/turns | JSON, maximum 8192 bytes of user text |
 | POST /v1/turns/spoken?voice=af_heart | Same JSON input as turns, returns a short passage and its opening audio |
+| GET /v1/audio/dialog | Authenticated WebSocket for one recording, a spoken turn and incremental PCM |
 | GET /v1/audio/listen | Authenticated WebSocket upgrade, live partial captions and a final transcript |
 | POST /v1/audio/transcriptions | Raw WAV body up to 4 MiB, returns JSON with text |
 | GET /v1/firmware/cores3 | Signed 128-byte CoreS3 release header, 404 when unconfigured or unpublished |
@@ -219,7 +220,7 @@ reachability. Verify an actual exchange after changing providers.
 ### Live listening
 
 When `GET /v1/status` advertises `live_captions`, open a WebSocket at
-`/v1/audio/listen` over the same authenticated TLS connection protocol.
+`/v1/audio/listen` with the same TLS settings as HTTPS.
 Include the usual Bearer header on the upgrade. Use one socket per recording.
 
 * Stream mono 16 kHz signed little-endian PCM16 in binary messages, even
@@ -237,6 +238,38 @@ Include the usual Bearer header on the upgrade. Use one socket per recording.
   history. Send the final transcript separately to the turns API to ask.
   Never use partial captions as instructions. The server accepts one live
   capture at a time and retains no recording on disk.
+
+### Streaming voice turns
+
+Check `voice_dialog` in `/v1/status`. Use `wss://` with the same private
+certificate and Bearer header as HTTPS. Open `/v1/audio/dialog` at the
+start of a hold. This uses the [listening protocol](#live-listening) through
+the final `F` transcript. The socket stays open for the answer. Closing it
+before sending the next command discards the transcript.
+
+Within five seconds of receiving `F`, send a single text frame like
+`{"voice":"piper_lessac","conversation_id":"…","request_id":"…"}`.
+The voice must be advertised by the server. Omit the optional conversation
+ID to start a thread. The optional request ID has the same replay semantics
+as a normal turn. The model receives the final transcript from this socket.
+No other input text, tools or credentials belong in this command.
+
+Read the following **text** messages and associated **binary** frames in order.
+
+| Message | Meaning |
+| --- | --- |
+| `L` followed by JSON | A spoken segment. Read `text`, `rate` in Hz and `bytes`, then exactly that many bytes of mono signed little-endian PCM16. Each binary frame contains up to 8192 bytes. |
+| `A` followed by JSON | A complete saved turn. Contains `conversation_id` and the displayed passage in `text`. Use history to retrieve the full answer and sources. |
+| `D` | End of playback data. A text-only answer is valid when speech synthesis fails. |
+| `E` | The turn was interrupted or failed. Close the socket. |
+
+A complete opening sentence may play **before** `A`. The server stores
+only finished exchanges. If generation fails after early audio, the listener
+may have heard a sentence without a saved exchange. Short replies and replays
+can send `A` first. The aggregate PCM limit is 2 MiB. Close to cancel.
+After submitting a turn, never automatically resubmit it on another route.
+If the connection drops, the turn might already have committed. Use history
+or replay with the original request ID and identical input.
 
 ### Spoken turns
 

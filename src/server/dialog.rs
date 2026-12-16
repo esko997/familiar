@@ -1,0 +1,187 @@
+//! One authenticated socket per hold. Only a command following the final
+//! transcript starts a turn. Dropping the socket cancels outstanding work.
+use super::{App, Failure, Result, Shared, turn};
+use crate::{Ask, spoken};
+use axum::extract::ws::{Message, WebSocket};
+use futures_util::{SinkExt, StreamExt, stream::SplitSink};
+use serde::Deserialize;
+use serde_json::json;
+use std::time::Duration;
+use tokio::{sync::oneshot, time::timeout};
+
+type Sender = SplitSink<WebSocket, Message>;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Speak {
+    voice: String,
+    conversation_id: Option<String>,
+    request_id: Option<String>,
+}
+
+pub(super) async fn run(socket: WebSocket, app: Shared, text: String) {
+    let (mut out, mut input) = socket.split();
+    let Ok(Some(Ok(Message::Text(cmd)))) = timeout(Duration::from_secs(5), input.next()).await
+    else {
+        return;
+    };
+    let Ok(cmd) = serde_json::from_str::<Speak>(&cmd) else {
+        return;
+    };
+    // There is no command stream after Speak. Close, transport failure or
+    // additional application data all cancel this turn. Pings are handled
+    // automatically by tungstenite.
+    let disconnected =
+        async { while let Some(Ok(Message::Ping(_) | Message::Pong(_))) = input.next().await {} };
+    let result = tokio::select! {
+        biased;
+        _ = disconnected => return,
+        value = timeout(Duration::from_secs(90), reply(&app, &mut out, cmd, text)) => value,
+    };
+    if !matches!(result, Ok(Ok(()))) {
+        let _ = send(&mut out, Message::Text("E".into())).await;
+    }
+}
+
+async fn send(out: &mut Sender, msg: Message) -> Result<()> {
+    timeout(Duration::from_secs(6), out.send(msg))
+        .await
+        .map_err(|_| Failure::Timeout)?
+        .map_err(|_| Failure::Unavailable)
+}
+
+// Strip RIFF metadata before sending bounded mono PCM frames. Some Kokoro
+// builds return a LIST chunk and leave the data length open-ended.
+fn pcm(wav: &[u8]) -> Option<(u32, &[u8])> {
+    if !crate::upstream::wav(wav) {
+        return None;
+    }
+    let mut rate = None;
+    let mut data = &wav[12..];
+    while data.len() >= 8 {
+        let tag = &data[..4];
+        let n = u32::from_le_bytes(data[4..8].try_into().ok()?);
+        data = &data[8..];
+        if tag == b"data" {
+            let samples = if n == u32::MAX {
+                data
+            } else {
+                data.get(..n as usize)?
+            };
+            if samples.is_empty() || !samples.len().is_multiple_of(2) {
+                return None;
+            }
+            return Some((rate?, samples));
+        }
+        let len = n as usize;
+        let chunk = data.get(..len)?;
+        if tag == b"fmt " {
+            if chunk.get(..4)? != [1, 0, 1, 0] || chunk.get(12..16)? != [2, 0, 16, 0] {
+                return None;
+            }
+            let hz = u32::from_le_bytes(chunk[4..8].try_into().ok()?);
+            if !(8000..=48000).contains(&hz) {
+                return None;
+            }
+            rate = Some(hz);
+        }
+        data = data.get(len + (len % 2)..)?;
+    }
+    None
+}
+
+struct Playback<'a> {
+    app: &'a App,
+    voice: &'a str,
+    out: &'a mut Sender,
+    remaining: usize,
+}
+
+impl Playback<'_> {
+    // Provider errors degrade to captions. A broken socket aborts the turn.
+    async fn line(&mut self, text: &str) -> Result<bool> {
+        let Ok(wav) = self.app.upstream.synthesize(text, Some(self.voice)).await else {
+            return Ok(false);
+        };
+        let Some((rate, samples)) = pcm(&wav) else {
+            return Ok(false);
+        };
+        if samples.len() > self.remaining {
+            return Ok(false);
+        }
+        self.remaining -= samples.len();
+        let meta = json!({"text":text,"rate":rate,"bytes":samples.len()});
+        send(self.out, Message::Text(format!("L{meta}").into())).await?;
+        for chunk in samples.chunks(8192) {
+            send(self.out, Message::Binary(chunk.to_vec().into())).await?;
+        }
+        Ok(true)
+    }
+}
+
+async fn reply(app: &App, out: &mut Sender, cmd: Speak, text: String) -> Result<()> {
+    super::check_voice(app, &cmd.voice)?;
+    let _permit = app.speech.try_acquire().map_err(|_| Failure::Busy)?;
+    let ask = Ask {
+        text,
+        conversation_id: cmd.conversation_id,
+        request_id: cmd.request_id,
+    };
+    let (tx, rx) = oneshot::channel::<String>();
+    let mut playback = Playback {
+        app,
+        voice: &cmd.voice,
+        out,
+        remaining: 2 * 1024 * 1024,
+    };
+    let opening = async {
+        let Ok(line) = rx.await else {
+            return Ok::<_, Failure>(None);
+        };
+        let ok = playback.line(&line).await?;
+        Ok(Some((line, ok)))
+    };
+    // A complete opening sentence can be audible before the model finishes.
+    // Only turn() commits history, and only after successful model completion.
+    let (answer, early) = tokio::try_join!(turn(app, ask, Some(tx)), opening)?;
+    let text = spoken::passage(&answer.text);
+    let meta = json!({"text":text,"conversation_id":answer.conversation_id});
+    send(playback.out, Message::Text(format!("A{meta}").into())).await?;
+    let mut rest = match early {
+        Some((line, true)) => text
+            .strip_prefix(&line)
+            .ok_or(Failure::Upstream)?
+            .trim_start(),
+        Some((_, false)) => "",
+        None => &text,
+    };
+    while !rest.is_empty() {
+        let cut = spoken::split(rest);
+        if !playback.line(&rest[..cut]).await? {
+            break;
+        }
+        rest = rest[cut..].trim_start();
+    }
+    send(playback.out, Message::Text("D".into())).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn audio_formats() {
+        let mut wav = crate::live::wave(&[2, 0, 4, 0], 22050);
+        assert_eq!(pcm(&wav), Some((22050, &[2, 0, 4, 0][..])));
+        for end in 0..wav.len() {
+            assert_eq!(pcm(&wav[..end]), None);
+        }
+        wav[40..44].fill(255);
+        wav.splice(36..36, *b"LIST\x01\0\0\0x\0");
+        assert_eq!(pcm(&wav).unwrap().1, [2, 0, 4, 0]);
+        wav[22] = 2;
+        assert!(pcm(&wav).is_none());
+        wav[22] = 1;
+        wav.pop();
+        assert!(pcm(&wav).is_none());
+    }
+}

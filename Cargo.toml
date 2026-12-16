@@ -1,6 +1,6 @@
 [package]
 name = "familiar"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 publish = false
 description = "Local assistant service, CLI and MCP server"
@@ -10,6 +10,7 @@ anyhow = "1"
 jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 axum = { version = "0.8", features = ["ws"] }
 axum-server = { version = "0.9", features = ["tls-rustls-ring"] }
+futures-util = { version = "0.3", features = ["sink"] }
 clap = { version = "4", features = ["derive", "env"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart"] }
 rmcp = { version = "3", features = ["server", "transport-io", "macros"] }

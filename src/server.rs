@@ -1,3 +1,4 @@
+mod dialog;
 use crate::{AUDIO_LIMIT, Ask, Serve, Turn, http, spoken, store, upstream::Providers};
 use axum::{
     Json, Router,
@@ -105,7 +106,7 @@ async fn status(State(app): State<Shared>) -> Json<Value> {
         voices.push(crate::live::QUICK)
     }
     Json(
-        json!({"name":"Familiar","voice_choices":voices,"live_captions":app.captions.is_some(),"quick_voice":app.upstream.quick.is_some(),"version":env!("CARGO_PKG_VERSION"),"model":c.model,
+        json!({"name":"Familiar","voice_choices":voices,"live_captions":app.captions.is_some(),"voice_dialog":app.captions.is_some() && c.stt.is_some() && c.tts.is_some(),"quick_voice":app.upstream.quick.is_some(),"version":env!("CARGO_PKG_VERSION"),"model":c.model,
         "search_configured":app.upstream.search_url.is_some(),"timezone":c.timezone,
         "spoken_turns":c.tts.is_some(), "transcription_configured":c.stt.is_some(),"speech_configured":c.tts.is_some()}),
     )
@@ -215,19 +216,24 @@ struct Voice {
     voice: String,
 }
 
-async fn spoken_turn(
-    State(app): State<Shared>,
-    Query(v): Query<Voice>,
-    Json(input): Json<Ask>,
-) -> Result<Response> {
-    if !crate::upstream::VOICES.contains(&v.voice.as_str())
-        && !(v.voice == crate::live::QUICK && app.upstream.quick.is_some())
+fn check_voice(app: &App, voice: &str) -> Result<()> {
+    if !crate::upstream::VOICES.contains(&voice)
+        && !(voice == crate::live::QUICK && app.upstream.quick.is_some())
     {
         return Err(Failure::BadInput);
     }
     if app.upstream.config.tts.is_none() {
         return Err(Failure::Unavailable);
     }
+    Ok(())
+}
+
+async fn spoken_turn(
+    State(app): State<Shared>,
+    Query(v): Query<Voice>,
+    Json(input): Json<Ask>,
+) -> Result<Response> {
+    check_voice(&app, &v.voice)?;
     let _permit = app.speech.try_acquire().map_err(|_| Failure::Busy)?;
     let (tx, rx) = tokio::sync::oneshot::channel::<String>();
     // Structured concurrency keeps synthesis tied to this request even
@@ -283,8 +289,21 @@ async fn listen(
     State(app): State<Shared>,
     upgrade: axum::extract::WebSocketUpgrade,
 ) -> Result<Response> {
+    socket_route(app, upgrade, false)
+}
+async fn dialog_turn(
+    State(app): State<Shared>,
+    upgrade: axum::extract::WebSocketUpgrade,
+) -> Result<Response> {
+    socket_route(app, upgrade, true)
+}
+fn socket_route(
+    app: Shared,
+    upgrade: axum::extract::WebSocketUpgrade,
+    interactive: bool,
+) -> Result<Response> {
     use axum::extract::ws::Message;
-    if app.captions.is_none() {
+    if app.captions.is_none() || (interactive && app.upstream.config.tts.is_none()) {
         return Err(Failure::Unavailable);
     }
     Ok(upgrade
@@ -310,12 +329,22 @@ async fn listen(
             };
             let result = app.upstream.transcribe(wav).await;
             drop(_permit);
+            drop(_capture);
             if let Ok(result) = result
                 && let Some(text) = result["text"]
                     .as_str()
                     .filter(|s| !s.trim().is_empty() && s.len() <= 2048)
             {
-                let _ = socket.send(Message::Text(format!("F{text}").into())).await;
+                if socket
+                    .send(Message::Text(format!("F{text}").into()))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                if interactive {
+                    dialog::run(socket, app, text.to_owned()).await;
+                }
             }
         }))
 }
@@ -381,6 +410,7 @@ pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
     });
     let routes = Router::new()
         .route("/v1/audio/listen", get(listen))
+        .route("/v1/audio/dialog", get(dialog_turn))
         .route("/v1/turns", post(ask))
         .route("/v1/turns/spoken", post(spoken_turn))
         .route("/v1/conversations", get(list))

@@ -9,7 +9,7 @@ Idle idle;
 Battery battery;
 bool panelOff = false;
 uint32_t lastMotion = 0, lastBattery = 0, releaseAt = 0;
-bool timing = false;
+bool timing = false, prequeued = false;
 audio::Clip playing, queued;
 Choice chosen, draft;
 uint8_t restoreVolume = 5;
@@ -75,8 +75,10 @@ void sense(uint32_t now) {
       face.tilt(now, a.x, a.z, g.z);
   }
 }
-void submit(Job job, size_t bytes = 0) {
+void submit(Job job, size_t bytes = 0, bool fastTest = false) {
   Request request{job, chosen, bytes};
+  if (fastTest)
+    request.choice.quick = true;
   if (busy || !xQueueSend(requests, &request, 0))
     return;
   busy = true;
@@ -91,6 +93,7 @@ void stopSpeaking(bool interrupted) {
   M5.Speaker.stop();
   M5.Speaker.end();
   playing = queued = {};
+  prequeued = false;
   queuedText = "";
   meter = 0;
   show(Mode::Happy, interrupted ? "Stopped" : "Another question?");
@@ -276,7 +279,8 @@ bool playSegment(audio::Clip segment) {
                                             segment.rate, false, 1, 0))
     return false;
   if (timing) {
-    Serial.printf("FIRST_AUDIO_MS %u\n", unsigned(millis() - releaseAt));
+    capture.firstMs.store(millis() - releaseAt);
+    Serial.printf("FIRST_AUDIO_MS %u\n", unsigned(capture.firstMs.load()));
     timing = false;
   }
   playing = segment;
@@ -292,6 +296,11 @@ void handleUpdates() {
     busy = !update.done;
     if (stopLatch.discard(update.done))
       continue;
+    if (update.mode == Mode::Transcribing) {
+      // USB loopback reached the end of the simulated hold.
+      releaseAt = capture.releaseMs.load();
+      timing = true;
+    }
     if (update.mode == Mode::Listening) {
       if (mode == Mode::Listening) {
         face.heard(millis());
@@ -322,6 +331,11 @@ void handleUpdates() {
       if (update.mode == Mode::Speaking) {
         queued = update.segment;
         queuedText = update.message;
+        // Channel 0 has two slots. Only submit when the second is free,
+        // so touch and cancellation stay responsive during playback.
+        prequeued = M5.Speaker.isPlaying(0) < 2 &&
+                    M5.Speaker.playRaw(queued.pcm, queued.count, queued.rate,
+                                       false, 1, 0);
       }
       continue;
     }
@@ -388,6 +402,7 @@ void stopListening(bool failed = false) {
     return;
   }
   releaseAt = start;
+  capture.releaseMs.store(start);
   timing = true;
   size_t bytes = audio::wrap(sound, samples);
   if (busy) {
@@ -422,6 +437,15 @@ void recordFrame() {
 }
 void playFrame() {
   uint32_t age = millis() - entered;
+  if (prequeued && queued.count && M5.Speaker.isPlaying(0) < 2) {
+    playing = queued;
+    queued = {};
+    prequeued = false;
+    message = queuedText;
+    queuedText = "";
+    age = 0;
+    entered = millis();
+  }
   size_t offset = uint64_t(age) * playing.rate / 1000;
   if (!M5.Speaker.isPlaying() && age > 70) {
     if (queued.count) {
@@ -434,6 +458,7 @@ void playFrame() {
       }
     }
     if (busy) {
+      Serial.println("AUDIO_WAIT");
       M5.Speaker.end();
       meter = 0;
       playing = {};
@@ -557,7 +582,7 @@ void command() {
         "lcd=%dx%d rotation=%u menu=%d selected=%u volume=%u "
         "current=%u level=%u preview=%d "
         "ota=%d page=%u slot=%s pending=%d imu=%d screen=%d battery=%d "
-        "usb=%d\n",
+        "usb=%d fast=%d final_ms=%u first_ms=%u power_save=%d\n",
         FAMILIAR_VERSION, int(M5.getBoard()), label(mode),
         int(WiFi.isConnected()), verified, int(M5.Mic.isEnabled()),
         int(M5.Speaker.isEnabled()), int(M5.Touch.isEnabled()),
@@ -567,7 +592,8 @@ void command() {
         menu ? draft.index : chosen.index, menu ? draft.volume : chosen.volume,
         previewPlaying, ota::enabled(), unsigned(updatePage), ota::slot(),
         ota::pending(), M5.Imu.isEnabled(), !panelOff, battery.percent,
-        battery.usb);
+        battery.usb, chosen.quick, unsigned(capture.finalMs.load()),
+        unsigned(capture.firstMs.load()), int(WiFi.getSleep()));
     return;
   }
   if (panelOff)
@@ -613,6 +639,19 @@ void command() {
     show(Mode::Doze, "Tap to wake");
     Serial.println("OK");
     return;
+  }
+  if (ready() && verified && liveCaptions.load() && chosen.volume) {
+    for (const char *cmd : {"bench", "legacy", "story", "bench-fast",
+                            "legacy-fast", "story-fast"}) {
+      if (strcmp(usb, cmd))
+        continue;
+      submit(*cmd == 'b'   ? Job::Bench
+             : *cmd == 'l' ? Job::Legacy
+                           : Job::Story,
+             0, strstr(cmd, "-fast") != nullptr);
+      Serial.println("OK");
+      return;
+    }
   }
   if (!strcmp(usb, "demo") && ready() && verified) {
     submit(Job::Demo);

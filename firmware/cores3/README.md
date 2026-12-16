@@ -169,9 +169,32 @@ short question, transcribes it, asks the model in a separate conversation
 and plays the answer aloud. It creates one saved exchange and leaves the
 microphone off. Serial control has no command to start a recording.
 
+The 0.8 USB benchmarks use the same synthetic question as `demo`, resampled
+to 16 kHz and fed at microphone speed. They also create real, separate
+conversations. Run them one at a time while idle with volume above zero.
+Use `info` after each reply to read `final_ms` and `first_ms` for the last
+successful transcript and playback start. The latter measures simulated
+release to queuing the first PCM buffer. It excludes test question synthesis
+and the hold. A real hold includes the time to drain the microphone.
+
+```sh
+python tools/device.py --port "$FAMILIAR_PORT" legacy-fast
+# Wait for the answer to finish before each command.
+python tools/device.py --port "$FAMILIAR_PORT" info
+python tools/device.py --port "$FAMILIAR_PORT" bench-fast
+```
+
+`legacy` uses a listening socket followed by a fresh HTTPS spoken request.
+`bench` uses a single voice connection when available. `story` asks for a
+three-sentence reply. Each accepts the `-fast` suffix to try Piper without
+changing the saved voice. Both paths use the current radio tuning. The
+serial log also reports `VOICE_PCM_MS` at the first received audio frame,
+`VOICE_DONE_MS` at the end of the stream and `AUDIO_WAIT` when playback
+runs out of buffered audio before the network job completes.
+
 The following host test covers idle timing, wake thresholds, battery levels,
 gestures, cancellation, settings, speech splitting and WAV parsing.
-It also accepts a path to a 24 kHz, mono, 16-bit Familiar speech WAV.
+It also accepts a path to a 22.05 or 24 kHz, mono, 16-bit Familiar speech WAV.
 
 ```sh
 c++ -std=c++11 -Wall -Wextra -Werror test/audio_test.cpp -o .venv/audio-test
@@ -180,23 +203,25 @@ c++ -std=c++11 -Wall -Wextra -Werror test/audio_test.cpp -o .venv/audio-test
 
 ## Implementation limits
 
-The network task processes one turn at a time. It uses the authenticated
-`/v1/audio/transcriptions`, `/v1/turns` and `/v1/audio/speech` routes.
-With Familiar 0.6.0 or later and enough free PSRAM, unmuted devices use
-[spoken turns](../../README.md#spoken-turns) to fetch the opening audio
-and caption together. The device can queue up to five more clips at sentence or clause boundaries.
-The serial log reports `FIRST_AUDIO_MS` from release to queuing the first
-clip for playback. USB `info` also reports screen, battery and USB status.
+The network task processes one turn at a time. With a 0.8 server advertising
+`voice_dialog` and volume above zero, the CoreS3 opens one authenticated
+[voice socket](../../README.md#streaming-voice-turns) during a hold. It
+sends mono 16 kHz audio in 160 ms chunks. After release the socket carries
+the final transcript, turn command, answer and incremental PCM. The board
+queues the first 8192 bytes (or a shorter complete segment) for playback
+and coalesces later frames in a 2 MiB PSRAM buffer. It uses the
+[M5Unified speaker queue](https://github.com/m5stack/M5Unified/blob/0.2.29/src/utility/Speaker_Class.hpp)
+to prepare the next buffer while the current one plays. The board disables
+[Wi-Fi modem sleep](https://docs.espressif.com/projects/esp-idf/en/v4.4.8/esp32s3/api-guides/wifi.html)
+during voice requests and restores the previous setting on return.
+A slow network or speech provider may still leave a pause between segments.
 
-With firmware 0.6.0 and a server advertising `live_captions`, the device
-uses the [listening socket](../../README.md#live-listening) and sends
-160 ms chunks while recording. Input is mono 16 kHz PCM. Playback accepts mono 16-bit PCM WAV up to
-2 MiB per clip. With enough free PSRAM, the device splits longer passages
-at a sentence boundary and plays the opening while fetching the remainder.
-A slow connection or speech service can leave a pause. Short replies use
-one request. JSON responses are limited to 64 KiB. The device reads up to the
-first 450 UTF-8 bytes of a reply and prefers a sentence boundary. The
-built-in fonts work best with English text.
+Muted devices and older servers use the [listening socket](../../README.md#live-listening)
+when available. If transcription streaming fails, the board uploads its WAV
+to `/v1/audio/transcriptions`. The older [spoken turn](../../README.md#spoken-turns)
+and JSON paths remain available. No command is retried after a possible save.
+The device shows a passage of up to 450 UTF-8 bytes. The built-in fonts work
+best with English text.
 
 ## Firmware updates
 

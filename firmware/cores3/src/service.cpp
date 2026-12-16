@@ -18,7 +18,7 @@ QueueHandle_t requests, updates;
 
 namespace {
 char conversation[37]{};
-bool fastVoice = false;
+bool fastVoice = false, voiceDialog = false;
 uint8_t *jsonBuffer;
 constexpr size_t jsonLimit = 65536;
 
@@ -194,6 +194,14 @@ String passage(const char *raw) {
   return text;
 }
 
+// Avoid waiting for the AP's power-save delivery interval while receiving
+// interactive speech. Restore the old policy even on Stop or network failure.
+struct VoiceRadio {
+  const wifi_ps_type_t original = WiFi.getSleep();
+  VoiceRadio() { WiFi.setSleep(false); }
+  ~VoiceRadio() { WiFi.setSleep(original); }
+};
+
 void process(Request req) {
   StaticJsonDocument<1024> doc;
   if (req.job == Job::FirmwareCheck) {
@@ -247,6 +255,7 @@ void process(Request req) {
       return;
     }
     fastVoice = doc["spoken_turns"] | false;
+    voiceDialog = doc["voice_dialog"] | false;
     liveCaptions.store(doc["live_captions"] | false);
     quickVoice.store(doc["quick_voice"] | false);
     sendUpdate(Mode::Ready, "Hold to talk", true);
@@ -262,13 +271,50 @@ void process(Request req) {
       fail("Try again");
     return;
   }
+  VoiceRadio radio;
   String transcript;
   const char *prompt = nullptr;
-  if (req.job == Job::Stream) {
+  const bool test =
+      req.job == Job::Bench || req.job == Job::Story || req.job == Job::Legacy;
+  const bool demo = test || req.job == Job::Demo;
+  if (req.job == Job::Stream || test) {
+    size_t fixture = 0;
+    if (test) {
+      // Same synthetic recording on both paths. Never turn on the microphone.
+      const char *line =
+          req.job == Job::Story
+              ? "Tell me a story about a curious fox in three sentences."
+              : "What color is the daytime sky? Answer with one word.";
+      if (!speak(line, profile) || clip.rate < audio::sampleRate) {
+        fail("Test audio failed");
+        return;
+      }
+      size_t count =
+          std::min(audio::limit, size_t(uint64_t(clip.count) *
+                                        audio::sampleRate / clip.rate));
+      auto *pcm = reinterpret_cast<int16_t *>(sound + audio::header);
+      for (size_t i = 0; i < count; i++)
+        pcm[i] = clip.pcm[uint64_t(i) * clip.rate / audio::sampleRate];
+      fixture = count * 2;
+      capture.start();
+    }
     {
+      const bool dialog =
+          voiceDialog && req.choice.volume && req.job != Job::Legacy;
       Listener listener;
-      if (!listener.listen(transcript))
+      if (!listener.listen(transcript, dialog, fixture)) {
+        if (test) {
+          fail("Voice test failed");
+          return;
+        }
+        Serial.println("VOICE_WAV_FALLBACK");
         transcript = "";
+      } else if (dialog) {
+        sendUpdate(Mode::Thinking, transcript.c_str());
+        if (!listener.reply(profile.id, demo))
+          fail("Reply interrupted");
+        return;
+      }
     }
     while (!capture.released.load())
       delay(4);
@@ -308,7 +354,7 @@ void process(Request req) {
   sendUpdate(Mode::Thinking, prompt);
   StaticJsonDocument<256> question;
   question["text"] = prompt;
-  if (*conversation && req.job != Job::Demo)
+  if (*conversation && !demo)
     question["conversation_id"] = (const char *)conversation;
   // A capability check keeps mute and older deployments on the JSON route.
   // Never retry an uncertain turn on a second route (it might be saved).
@@ -335,7 +381,7 @@ void process(Request req) {
     fail("Unexpected reply");
     return;
   }
-  if (req.job != Job::Demo)
+  if (!demo)
     copyField(conversation, doc["conversation_id"].as<const char *>());
   String answer = combined ? String(doc["text"].as<const char *>())
                            : passage(doc["text"].as<const char *>());

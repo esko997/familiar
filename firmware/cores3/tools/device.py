@@ -86,7 +86,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", required=True, help="Stable USB device path")
     actions = parser.add_subparsers(dest="action", required=True)
-    for name in ("info", "tap", "doze", "demo", "settings"):
+    for name in (
+        "info",
+        "tap",
+        "doze",
+        "demo",
+        "settings",
+        "bench",
+        "legacy",
+        "story",
+        "bench-fast",
+        "legacy-fast",
+        "story-fast",
+    ):
         actions.add_parser(name)
     pick = actions.add_parser(
         "pick", help="Tap a settings control using screen coordinates"

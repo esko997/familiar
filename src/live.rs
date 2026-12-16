@@ -113,7 +113,7 @@ async fn packet(p: &mut Child, input: &[u8], max: usize) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn wave(pcm: &[u8], rate: u32) -> Vec<u8> {
+pub(crate) fn wave(pcm: &[u8], rate: u32) -> Vec<u8> {
     let mut w = Vec::with_capacity(pcm.len() + 44);
     w.extend(b"RIFF");
     w.extend((pcm.len() as u32 + 36).to_le_bytes());

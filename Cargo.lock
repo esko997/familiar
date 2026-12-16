@@ -502,12 +502,13 @@ dependencies = [
 
 [[package]]
 name = "familiar"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "axum",
  "axum-server",
  "clap",
+ "futures-util",
  "jiff",
  "reqwest",
  "rmcp",

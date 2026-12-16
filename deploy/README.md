@@ -49,14 +49,14 @@ address. For HTTPS, generate the pair above in `$PWD/data` and add
 to the Podman run options.
 
 ```sh
-podman build -t localhost/familiar:0.7.0 .
+podman build -t localhost/familiar:0.8.0 .
 target/release/familiar init --token-file "$PWD/data/familiar.token"
 podman run --rm --cap-drop all --security-opt no-new-privileges \
   -p 127.0.0.1:8787:8787 -v "$PWD/data:/data:Z" \
   -e FAMILIAR_LLM_URL="$LLM_URL" \
   -e FAMILIAR_STT_URL=http://host.containers.internal:8881/v1 \
   -e FAMILIAR_TTS_URL=http://host.containers.internal:8880/v1 \
-  localhost/familiar:0.7.0
+  localhost/familiar:0.8.0
 ```
 
 ## Switchyard
@@ -69,7 +69,7 @@ runs as root in a rootless user namespace, maps to the operator account and
 drops all Linux capabilities.
 
 The template ID is `familiar`. Each deployed instance needs a different ID.
-Revision 9 uses Familiar 0.7.0 and keeps the [optional web search](../README.md#web-search)
+Revision 10 uses Familiar 0.8.0 and keeps the [optional web search](../README.md#web-search)
 settings introduced in revision 6. Set `search-url` to a trusted SearXNG endpoint ending in
 `/search` with JSON enabled. Use `off` (the default) to disable it. Set
 `timezone` to the operator's IANA zone, default UTC. No inbound search port
@@ -77,7 +77,7 @@ is required. When moving the service, verify the new host can reach SearXNG
 and test a current question. The database gains an additive `turn_sources`
 table at startup. Back it up with the rest of the private dataset.
 
-Revision 9 requests the shared DRM render node `/dev/dri/renderD128`. Check
+Revision 10 requests the shared DRM render node `/dev/dri/renderD128`. Check
 its identity and Switchyard device grant for each target. The optional
 [speech bundle](../speech/README.md) lives in the read-only release directory.
 Set `speech-sha` to the SHA-256 of its manifest. Startup verifies that hash
@@ -87,6 +87,11 @@ speech with the configured providers. The Kubernetes device declaration is
 static. For a host without a GPU, register a separate template with the
 `devices` entry removed and omit the bundle's `gpu` directory. Regenerate
 the manifest if you keep the CPU caption and Fast voice workers.
+
+Firmware and server 0.8 support [one socket per spoken turn](../README.md#streaming-voice-turns).
+Deploy the server first. Keep the existing speech bundle and provider URLs.
+After a restart allow the decoder to warm up and verify HTTPS readiness
+before sending voice traffic. The TCP port alone can be ready first.
 
 The read-only feed for [signed CoreS3 updates](../firmware/cores3/README.md#firmware-updates)
 is unchanged. Publish the signed file as `cores3.ota` in the existing
@@ -113,13 +118,13 @@ Quadlet or Pod files.
    that data directory as described above.
 3. Check the SHA-256 against the actual copied file. Use absolute host paths
    for RELEASE_DIR and DATA_DIR. Use an unclaimed port and a specific private
-   address. The CLI below assumes a fresh placement with template revision 9
+   address. The CLI below assumes a fresh placement with template revision 10
    available and both speech providers on the target machine.
 
 ```sh
 switchyard spec validate - < deploy/switchyard.json
-switchyard template show familiar@9
-switchyard deploy plan --template familiar@9 --instance "$INSTANCE" \
+switchyard template show familiar@10
+switchyard deploy plan --template familiar@10 --instance "$INSTANCE" \
   --host "$HOST" --address http="$ADDRESS" --port http="$PORT" \
   --dataset release="$RELEASE_DIR" --dataset data="$DATA_DIR" \
   --param release-sha="$SHA" --param llm-url="$LLM_URL" \

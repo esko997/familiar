@@ -97,6 +97,17 @@ int main(int argc, char **argv) {
     assert(abs(m.horizontal()) <= 11 && abs(m.vertical()) <= 3 &&
            abs(m.sway()) <= 3);
   }
+  PlaybackBuffer batch;
+  assert(!batch.append(2) && !batch.begin(0, 128, 256));
+  assert(!batch.begin(16000, 15, 256) && !batch.begin(16000, 300, 256));
+  assert(batch.begin(22050, 24578, 24580));
+  assert(!batch.begin(24000, 10, 24580) && !batch.append(8193));
+  assert(batch.append(8192) && batch.take() == 8192);
+  assert(batch.append(8192) && batch.take() == 8192);
+  assert(batch.append(8192) && batch.take() == 0);
+  assert(!batch.append(4) && batch.append(2) && batch.take() == 8194);
+  assert(!batch.begin(24000, 4, 24580));
+  assert(batch.begin(24000, 2, 24580) && batch.append(2) && batch.take() == 2);
   Capture capture;
   capture.start();
   assert(!capture.complete.load() && !capture.released.load());

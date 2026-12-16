@@ -1,6 +1,6 @@
-//! Only the opt-in spoken route asks the model to stream. The caller can
-//! synthesize an opening sentence while the rest of the answer arrives.
-//! Release audio to the device only after validating and saving the turn.
+//! Both opt-in voice routes synthesize an opening sentence during generation.
+//! The spoken HTTP route waits for a committed answer. The dialog socket can
+//! send an opening early and separately reports the completed exchange.
 use crate::server::{Failure, Result};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;

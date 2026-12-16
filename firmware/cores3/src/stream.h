@@ -7,6 +7,7 @@
 // modifies the recording, which is also our fallback if the link drops.
 struct Capture {
   std::atomic<size_t> complete{0};
+  std::atomic<uint32_t> releaseMs{0}, finalMs{0}, firstMs{0};
   std::atomic<bool> released{false};
   void start() {
     complete.store(0);
@@ -40,3 +41,36 @@ inline size_t frame(uint8_t *out, uint8_t opcode, const uint8_t *data,
   return i;
 }
 } // namespace wire
+
+// Every frame occupies its own region of PSRAM until playback ends. Start
+// with a short prefix, then coalesce frames to keep queue pressure low.
+struct PlaybackBuffer {
+  size_t used = 0, pending = 0, remaining = 0, target = 8192;
+  uint32_t rate = 0;
+
+  bool begin(uint32_t hz, size_t n, size_t capacity) {
+    if (remaining || !n || (n & 1) || hz < 8000 || hz > 48000 ||
+        used > capacity || n > capacity - used)
+      return false;
+    remaining = n;
+    rate = hz;
+    return true;
+  }
+  bool append(size_t n) {
+    if (!n || n > remaining || (n & 1) || n > 8192)
+      return false;
+    remaining -= n;
+    pending += n;
+    used += n;
+    return true;
+  }
+  size_t take() {
+    if (remaining && pending < target)
+      return 0;
+    size_t n = pending;
+    pending = 0;
+    if (used > 8192 && target < 65536)
+      target *= 2;
+    return n;
+  }
+};

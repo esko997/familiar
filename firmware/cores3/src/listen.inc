@@ -1,5 +1,5 @@
 // A bounded WebSocket session on the same pinned TLS transport. This endpoint
-// sends unfragmented captions only. Unexpected frames fall back to HTTPS.
+// uses unfragmented server frames. HTTPS fallback ends at turn submission.
 class Listener {
   Transport tls;
 
@@ -29,7 +29,7 @@ class Listener {
     data[len] = 0;
     return String(reinterpret_cast<char *>(data));
   }
-  bool open() {
+  bool open(bool dialog) {
     if (!WiFi.isConnected() ||
         !tls.connect(settings.address, settings.port, 2400))
       return false;
@@ -41,8 +41,9 @@ class Listener {
         mbedtls_sha1_ret((const uint8_t *)seed.c_str(), seed.length(), digest))
       return false;
     String request =
-        String("GET /v1/audio/listen HTTP/1.1\r\nHost: ") + settings.address +
-        ":" + String(settings.port) +
+        String(dialog ? "GET /v1/audio/dialog HTTP/1.1\r\nHost: "
+                      : "GET /v1/audio/listen HTTP/1.1\r\nHost: ") +
+        settings.address + ":" + String(settings.port) +
         "\r\nUpgrade: websocket\r\nConnection: "
         "Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: " +
         key + "\r\nAuthorization: Bearer " + settings.token + "\r\n\r\n";
@@ -88,17 +89,25 @@ class Listener {
     size_t count = wire::frame(jsonBuffer, opcode, data, n, mask);
     return count && tls.write(jsonBuffer, count) == count;
   }
-  bool event(bool ended, String &finalText) {
+  bool header(uint8_t &kind, size_t &count, uint32_t timeout) {
     uint8_t head[2];
-    if (!read(head, 2, ended ? 8500 : 1500) || head[0] != 0x81 || head[1] > 126)
+    if (!read(head, 2, timeout) || (head[0] != 0x81 && head[0] != 0x82) ||
+        head[1] > 126)
       return false;
-    size_t count = head[1];
+    kind = head[0];
+    count = head[1];
     if (count == 126) {
       if (!read(head, 2))
         return false;
       count = 256 * head[0] + head[1];
     }
-    if (count < 2 || count > 2049 || !read(jsonBuffer, count))
+    return count > 0 && count <= 8192;
+  }
+  bool event(bool ended, String &finalText) {
+    uint8_t kind;
+    size_t count;
+    if (!header(kind, count, ended ? 8500 : 1500) || kind != 0x81 ||
+        count < 2 || count > 2049 || !read(jsonBuffer, count))
       return false;
     jsonBuffer[count] = 0;
     const char *line = reinterpret_cast<const char *>(jsonBuffer + 1);
@@ -113,13 +122,24 @@ class Listener {
   }
 
 public:
-  bool listen(String &text) {
-    if (!open())
+  bool listen(String &text, bool dialog, size_t fixture = 0) {
+    if (!open(dialog))
       return false;
     size_t sent = 0;
+    uint32_t start = millis();
     while (!stopLatch.cancelled()) {
       bool released = capture.released.load();
       size_t ready = capture.complete.load();
+      if (fixture) {
+        // USB diagnostic only. Simulate completed 40 ms microphone frames.
+        ready = std::min(fixture, size_t((millis() - start) / 40) * 1280);
+        released = ready == fixture;
+        if (released && !capture.released.load()) {
+          capture.releaseMs.store(millis());
+          capture.finish(fixture);
+          sendUpdate(Mode::Transcribing, "Checking words...");
+        }
+      }
       if (ready < sent || ready > audio::limit * 2)
         return false;
       size_t n = std::min(size_t(5120), ready - sent);
@@ -133,10 +153,81 @@ public:
         while (text.isEmpty())
           if (!event(true, text))
             return false;
+        capture.finalMs.store(millis() - capture.releaseMs.load());
+        Serial.printf("VOICE_FINAL_MS %u\n", unsigned(capture.finalMs.load()));
         return true;
       } else
         delay(3);
       if (tls.available() > 0 && !event(false, text))
+        return false;
+    }
+    return false;
+  }
+
+  // Never retry after sending this command. The answer may already be saved.
+  bool reply(const char *voice, bool demo) {
+    StaticJsonDocument<128> cmd;
+    cmd["voice"] = voice;
+    if (!demo && *conversation)
+      cmd["conversation_id"] = static_cast<const char *>(conversation);
+    String payload;
+    serializeJson(cmd, payload);
+    if (stopLatch.cancelled() ||
+        !send(1, reinterpret_cast<const uint8_t *>(payload.c_str()),
+              payload.length()))
+      return false;
+    PlaybackBuffer buffer;
+    String line, answer;
+    const uint32_t start = millis();
+    while (!stopLatch.cancelled() && millis() - start < 95000) {
+      uint8_t kind;
+      size_t count;
+      if (!header(kind, count, 64000))
+        return false;
+      if (kind == 0x82) {
+        size_t offset = buffer.used;
+        if (!buffer.append(count) || !read(sound + offset, count, 4000))
+          return false;
+        if (!offset)
+          Serial.printf("VOICE_PCM_MS %u\n",
+                        unsigned(millis() - capture.releaseMs.load()));
+        size_t bytes = buffer.take();
+        if (bytes) {
+          audio::Clip part;
+          part.pcm = reinterpret_cast<int16_t *>(sound + buffer.used - bytes);
+          part.count = bytes / 2;
+          part.rate = buffer.rate;
+          sendUpdate(Mode::Speaking, line.c_str(), false, part);
+        }
+        continue;
+      }
+      if (buffer.remaining || count > 4096 || !read(jsonBuffer, count))
+        return false;
+      if (jsonBuffer[0] == 'D' && count == 1 && !answer.isEmpty()) {
+        Serial.printf("VOICE_DONE_MS %u bytes=%u\n",
+                      unsigned(millis() - capture.releaseMs.load()),
+                      unsigned(buffer.used));
+        sendUpdate(Mode::Answer, answer.c_str(), true);
+        return true;
+      }
+      StaticJsonDocument<512> meta;
+      if (count < 2 || deserializeJson(meta, jsonBuffer + 1, count - 1) ||
+          !meta["text"].is<const char *>())
+        return false;
+      const char *text = meta["text"];
+      if (!*text || strlen(text) > 450)
+        return false;
+      if (jsonBuffer[0] == 'A' && answer.isEmpty()) {
+        const char *id = meta["conversation_id"];
+        if (!id || strlen(id) != 36 || (!demo && !copyField(conversation, id)))
+          return false;
+        answer = text;
+        sendUpdate(Mode::Answer, answer.c_str());
+      } else if (jsonBuffer[0] == 'L' &&
+                 buffer.begin(meta["rate"] | 0U, meta["bytes"] | 0U,
+                              audio::capacity)) {
+        line = text;
+      } else
         return false;
     }
     return false;

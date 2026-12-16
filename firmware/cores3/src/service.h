@@ -15,6 +15,9 @@ enum class Job {
   Voice,
   Stream,
   Demo,
+  Bench,
+  Legacy,
+  Story,
   Preview,
   FirmwareCheck,
   FirmwareInstall

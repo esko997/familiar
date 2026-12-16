@@ -56,6 +56,8 @@ class Stub(http.server.BaseHTTPRequestHandler):
     calls: ClassVar[list] = []
     voices: ClassVar[list] = []
     started = threading.Event()
+    allow_tail = threading.Event()
+    truncate_tail = False
     intro = "Honeybees dance to show other bees the way to a patch of flowers."
     tail = " They even tell their friends how far away it is."
     lines: ClassVar[list] = []
@@ -146,7 +148,7 @@ class Stub(http.server.BaseHTTPRequestHandler):
             else:
                 self.calls.append(messages)
                 text = messages[-1]["content"]
-                if req.get("stream") and text in ("dance", "interrupted"):
+                if req.get("stream") and text in ("dance", "interrupted", "mock voice"):
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                     self.end_headers()
@@ -164,7 +166,11 @@ class Stub(http.server.BaseHTTPRequestHandler):
                         return
                     event({"content": self.intro + " "})
                     # The model withholds the rest until Kokoro starts.
-                    if not self.started.wait(timeout=3):
+                    if not (
+                        self.allow_tail if text == "mock voice" else self.started
+                    ).wait(timeout=3):
+                        return
+                    if text == "mock voice" and self.truncate_tail:
                         return
                     event({"content": self.tail.strip()}, "stop")
                     self.wfile.write(b"data: [DONE]\n\n")
@@ -508,7 +514,9 @@ while size := sys.stdin.buffer.read(4):
     ENV["FAMILIAR_SPEECH_DIR"] = str(speech)
     with daemon(base, folder):
         status = request("/v1/status")
-        assert status["live_captions"] and status["quick_voice"]
+        assert (
+            status["live_captions"] and status["quick_voice"] and status["voice_dialog"]
+        )
         response = request("/v1/audio/speech", {"text": "Hi", "voice": "piper_lessac"})
         with wave.open(io.BytesIO(response)) as wav:
             assert wav.getframerate() == 22050
@@ -525,36 +533,113 @@ while size := sys.stdin.buffer.read(4):
         )
         calls = len(Stub.calls), len(Stub.queries), len(Stub.plans)
         before = request("/v1/conversations")
-        sock = socket.create_connection((url.hostname, url.port), timeout=5)
-        if url.scheme == "https":
-            ctx = ssl.create_default_context(cafile=ENV["FAMILIAR_CA_CERT"])
-            sock = ctx.wrap_socket(sock, server_hostname=url.hostname)
-        with sock, sock.makefile("rb") as stream:
-            sock.sendall(headers.encode())
-            assert stream.readline().startswith(b"HTTP/1.1 101 ")
-            while stream.readline().strip():
-                pass
+        request("/v1/audio/dialog", token=False, code=401)
 
-            def frame(op, body):
-                n = len(body)
-                header = (
-                    bytes([op, 128 + n])
-                    if n < 126
-                    else bytes([op, 254]) + n.to_bytes(2, "big")
-                )
-                mask = os.urandom(4)
-                sock.sendall(
-                    header + mask + bytes(k ^ mask[i % 4] for i, k in enumerate(body))
-                )
+        @contextlib.contextmanager
+        def listen(path):
+            sock = socket.create_connection((url.hostname, url.port), timeout=5)
+            if url.scheme == "https":
+                ctx = ssl.create_default_context(cafile=ENV["FAMILIAR_CA_CERT"])
+                sock = ctx.wrap_socket(sock, server_hostname=url.hostname)
+            with sock, sock.makefile("rb") as stream:
+                sock.sendall(headers.replace("/listen ", f"/{path} ").encode())
+                assert stream.readline().startswith(b"HTTP/1.1 101 ")
+                while stream.readline().strip():
+                    pass
 
-            frame(130, bytes(5120))
-            assert stream.read(13) == b"\x81\x0bPsearch now"
-            frame(130, bytes(5120))
-            frame(130, bytes(5120))
-            frame(129, b"end")
-            assert stream.read(13) == b"\x81\x0bFmock voice"
+                def frame(op, body):
+                    n = len(body)
+                    header = (
+                        bytes([op, 128 + n])
+                        if n < 126
+                        else bytes([op, 254]) + n.to_bytes(2, "big")
+                    )
+                    mask = os.urandom(4)
+                    sock.sendall(
+                        header
+                        + mask
+                        + bytes(k ^ mask[i % 4] for i, k in enumerate(body))
+                    )
+
+                frame(130, bytes(5120))
+                assert stream.read(13) == b"\x81\x0bPsearch now"
+                frame(130, bytes(5120))
+                frame(130, bytes(5120))
+                frame(129, b"end")
+                assert stream.read(13) == b"\x81\x0bFmock voice"
+
+                def read():
+                    kind, size = stream.read(2)
+                    assert kind in (129, 130) and size <= 126
+                    if size == 126:
+                        size = int.from_bytes(stream.read(2), "big")
+                    assert size <= 8192
+                    payload = stream.read(size)
+                    assert len(payload) == size
+                    return payload if kind == 130 else payload.decode()
+
+                yield lambda obj: frame(129, json.dumps(obj).encode()), read
+
+        with listen("listen"):
+            pass
         assert calls == (len(Stub.calls), len(Stub.queries), len(Stub.plans))
         assert before == request("/v1/conversations")
+        Stub.allow_tail.clear()
+        with listen("dialog") as (send, read):
+            assert before == request("/v1/conversations")
+            assert calls == (len(Stub.calls), len(Stub.queries), len(Stub.plans))
+            send({"voice": "am_fenrir", "request_id": "dialog-fixture"})
+            opening = read()
+            assert opening.startswith("L")
+            assert json.loads(opening[1:]) == {
+                "text": Stub.intro,
+                "rate": 24000,
+                "bytes": 400,
+            }
+            assert read() == bytes(400)
+            # No history until the model actually finishes.
+            assert before == request("/v1/conversations")
+            Stub.allow_tail.set()
+            saved = read()
+            assert saved.startswith("A")
+            answer = json.loads(saved[1:])
+            assert answer["text"] == Stub.intro + Stub.tail
+            assert json.loads(read()[1:])["text"] == Stub.tail.strip()
+            assert read() == bytes(400) and read() == "D"
+        turns = request("/v1/conversations/" + answer["conversation_id"])["turns"]
+        assert len(turns) == 1 and turns[0]["user"] == "mock voice"
+        total = len(Stub.calls)
+        with listen("dialog") as (send, read):
+            send({"voice": "piper_lessac", "request_id": "dialog-fixture"})
+            assert json.loads(read()[1:]) == answer
+            for line in [Stub.intro, Stub.tail.strip()]:
+                assert json.loads(read()[1:]) == {
+                    "text": line,
+                    "rate": 22050,
+                    "bytes": 128,
+                }
+                assert read() == bytes(128)
+            assert read() == "D"
+        with listen("dialog") as (send, read):
+            send({"voice": "unrecognized"})
+            assert read() == "E"
+        assert len(Stub.calls) == total
+        # An opening is not a committed answer. Even after audible PCM,
+        # an interrupted model stream must leave the conversation unchanged.
+        Stub.allow_tail.clear()
+        Stub.truncate_tail = True
+        with listen("dialog") as (send, read):
+            send({"voice": "am_puck", "conversation_id": answer["conversation_id"]})
+            assert read().startswith("L") and read() == bytes(400)
+            Stub.allow_tail.set()
+            assert read() == "E"
+        Stub.truncate_tail = False
+        assert (
+            request("/v1/conversations/" + answer["conversation_id"])["turns"] == turns
+        )
+        print(
+            "PASS dialog early PCM, commit, replay, tail, voice validation and interrupted generation"
+        )
     del ENV["FAMILIAR_SPEECH_DIR"]
     print("PASS live captions, auth, GPU fallback, zero side effects and fast speech")
 
