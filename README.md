@@ -30,8 +30,10 @@ familiar transcribe greeting.wav
 ```
 
 The optional `--voice` applies to one WAV. Run `familiar status` to see
-`voice_choices`. For Kokoro, the four presets are Orbit (`af_heart`),
-Moss (`bf_emma`), Ember (`am_puck`) and Vesper (`bm_fable`). Omit the flag
+`voice_choices`. For Kokoro, the five presets are Orbit (`af_heart`),
+Moss (`bf_emma`), Ember (`am_puck`), Vesper (`bm_fable`) and Pip (`am_fenrir`).
+The optional [speech bundle](speech/README.md) adds a shared Fast voice
+(`piper_lessac`), live captions and optional GPU transcription. Omit the flag
 to use the configured server default. The speech provider must support the
 chosen voice.
 
@@ -83,8 +85,8 @@ daemon or open another port.
 Treat model output and source metadata as untrusted content. Familiar can use
 one read-only search per question when enabled. It cannot run shell commands.
 Model context is limited to the most recent eight complete
-exchanges in the selected conversation. This version supports batch audio.
-Real-time streaming and long-term semantic memory are future work.
+exchanges in the selected conversation. Audio clients can upload a complete WAV
+or use [live listening](#live-listening).
 
 ## Build and test on Linux
 
@@ -144,7 +146,9 @@ The equivalent serve options are `--searxng-url` and `--timezone`. The defaults
 are search off and UTC. Run `familiar status` to check `search_configured`
 and `timezone`. The status flag indicates configuration only.
 
-With search enabled, a short model call uses the current question and local
+Spoken greetings, simple story requests and a few short explanation forms
+can skip search planning. With search enabled, a short model call otherwise
+uses the current question and local
 clock to choose news, general search or a direct answer. That decision
 does not receive previous messages. Familiar sends a generated keyword query
 and filters to the configured endpoint. SearXNG may forward keywords to public
@@ -199,6 +203,7 @@ before commit, a retry can repeat inference.
 | GET /v1/conversations/{id} | Recent exchanges, earliest first |
 | POST /v1/turns | JSON, maximum 8192 bytes of user text |
 | POST /v1/turns/spoken?voice=af_heart | Same JSON input as turns, returns a short passage and its opening audio |
+| GET /v1/audio/listen | Authenticated WebSocket upgrade, live partial captions and a final transcript |
 | POST /v1/audio/transcriptions | Raw WAV body up to 4 MiB, returns JSON with text |
 | GET /v1/firmware/cores3 | Signed 128-byte CoreS3 release header, 404 when unconfigured or unpublished |
 | GET /v1/firmware/cores3/image | CoreS3 application bytes, up to 2 MiB |
@@ -210,6 +215,28 @@ providers return 503, provider failures return 502 and timeouts return 504.
 A selected search that fails produces a short spoken explanation.
 The default overall chat timeout is 60 seconds. Status does not guarantee provider
 reachability. Verify an actual exchange after changing providers.
+
+### Live listening
+
+When `GET /v1/status` advertises `live_captions`, open a WebSocket at
+`/v1/audio/listen` over the same authenticated TLS connection protocol.
+Include the usual Bearer header on the upgrade. Use one socket per recording.
+
+* Stream mono 16 kHz signed little-endian PCM16 in binary messages, even
+  lengths from 2 to 8192 bytes. Send about 5120 bytes per message. Keep the
+  total between 10,666 and 480,000 bytes (about a third of a second to 15 s).
+  Finish within 22 seconds and 400 audio frames.
+* Server text messages starting with `P` replace the entire provisional
+  caption. For instance, `Phello` displays “hello”. They may change as
+  speech continues. Discard them when the socket closes.
+* Send the text message `end` on release. Read until a text message starting
+  with `F` arrives. Strip the leading letter to get the final transcript.
+  If the socket fails before that, upload the original WAV once. A disconnect
+  before `end` abandons the capture.
+* Listening alone never queries the chat model, runs search or creates
+  history. Send the final transcript separately to the turns API to ask.
+  Never use partial captions as instructions. The server accepts one live
+  capture at a time and retains no recording on disk.
 
 ### Spoken turns
 

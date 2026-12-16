@@ -10,10 +10,12 @@ use reqwest::{
 };
 use serde_json::{Value, json};
 
-pub const VOICES: [&str; 4] = ["af_heart", "bf_emma", "am_puck", "bm_fable"];
+pub const VOICES: [&str; 5] = ["af_heart", "bf_emma", "am_puck", "bm_fable", "am_fenrir"];
 
 pub struct Providers {
     pub config: Serve,
+    pub decoder: Option<crate::live::Worker>,
+    pub quick: Option<crate::live::Worker>,
     pub client: Client,
     pub search_url: Option<reqwest::Url>,
     pub zone: jiff::tz::TimeZone,
@@ -65,6 +67,7 @@ impl Providers {
         let mut sources = Vec::new();
         if let Some(url) = &self.search_url
             && !search::local_only(text)
+            && !(opening.is_some() && search::direct_spoken(text))
         {
             // One isolated tool decision, using only the current utterance.
             // No history, retrieved text or model reasoning can initiate a second request.
@@ -174,6 +177,16 @@ impl Providers {
         if !wav(&bytes) {
             return Err(Failure::BadInput);
         }
+        if let Some(decoder) = &self.decoder
+            && let Some(pcm) = crate::live::board_pcm(&bytes)
+        {
+            match decoder.recognize(pcm).await {
+                Ok(text) => return Ok(json!({"text":text})),
+                Err(_) => {
+                    eprintln!("Local decoder unavailable, using configured transcription service")
+                }
+            }
+        }
         let file = Part::bytes(bytes)
             .file_name("input.wav")
             .mime_str("audio/wav")?;
@@ -197,6 +210,10 @@ impl Providers {
         let base = self.config.tts.as_deref().ok_or(Failure::Unavailable)?;
         if text.trim().is_empty() || text.len() > 2048 {
             return Err(Failure::BadInput);
+        }
+        if voice == Some(crate::live::QUICK) {
+            let quick = self.quick.as_ref().ok_or(Failure::Unavailable)?;
+            return quick.speak(text).await;
         }
         if voice.is_some_and(|v| !VOICES.contains(&v)) {
             return Err(Failure::BadInput);

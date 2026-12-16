@@ -1,4 +1,5 @@
 #include "companion.h"
+#include "profiles.h"
 #include <math.h>
 
 namespace {
@@ -13,7 +14,9 @@ const uint32_t skies[][9] = {{0x152345, 0x19284f, 0x1d3059, 0x243966, 0x304475,
                              {0x251b42, 0x38204b, 0x50214b, 0x6b2547, 0x852e46,
                               0xa33b45, 0xca5147, 0xe9754a, 0xffb155},
                              {0x17143a, 0x22174c, 0x2a1e5b, 0x382561, 0x483974,
-                              0x574b90, 0x725997, 0x9974a7, 0xcca2bf}};
+                              0x574b90, 0x725997, 0x9974a7, 0xcca2bf},
+                             {0x211933, 0x362249, 0x513059, 0x754069, 0x9f526c,
+                              0xce6a64, 0xf99360, 0xffc075, 0xffe695}};
 
 } // namespace
 const char *label(Mode mode) {
@@ -49,6 +52,8 @@ void Companion::sparkle(int x, int y, int s, uint32_t color) {
   rect(x, y - s, 1, 2 * s + 1, color);
 }
 void Companion::scene(float t, uint8_t index) {
+  static_assert(sizeof skies / sizeof skies[0] == profileCount,
+                "One sky per companion");
   const auto &sky = skies[index];
   ox = oy = 0;
   flip = 1;
@@ -96,7 +101,7 @@ void Companion::face(float t, Mode mode, float level, uint8_t index) {
                      mode == Mode::Transcribing,
              happy = mode == Mode::Happy || mode == Mode::Answer;
   ox = 80 + motion.horizontal();
-  oy = 54 + motion.vertical() +
+  oy = 54 + nod + motion.vertical() +
        lroundf(1.4f * sinf(t * 2.9f) + (talk ? sinf(t * 12) : 0)) +
        (sleep  ? 6
         : hear ? -3
@@ -124,7 +129,7 @@ void Companion::face(float t, Mode mode, float level, uint8_t index) {
   oy += sleep ? 3 : hear ? -1 : 0;
   for (int s : {-1, 1}) {
     flip = s;
-    int lift = sleep ? -7 : hear ? 4 : s * motion.sway();
+    int lift = sleep ? -7 : hear ? 4 + nod : s * motion.sway();
     for (int i = 0; i < 13 + lift; i++) {
       int x = 10 + i * 78 / 100, w = 16 - i * 9 / 10;
       rect(x, -13 - i, w, 1, ink);
@@ -251,6 +256,10 @@ void Companion::render(Mode mode, uint32_t age, const String &text, float level,
                        bool online, uint8_t index, bool canStop,
                        const Battery &battery) {
   float t = millis() * .001f;
+  uint32_t since = millis() - heardAt;
+  nod = mode == Mode::Listening && heardAt && since < 390
+            ? lroundf(3.f * sinf(since * .016f) * (1.f - since / 390.f))
+            : 0;
   scene(t, index);
   face(t, mode, level, index);
   const bool live = mode == Mode::Listening;

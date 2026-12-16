@@ -1,15 +1,19 @@
 #include "picker.h"
 
 void Companion::picker(uint8_t index, uint8_t volume, const char *name,
-                       const char *voice, const char *notice) {
+                       const char *voice, const char *notice, bool quick,
+                       bool available) {
+  nod = 0;
   const float t = millis() * .001f;
   scene(t, index);
   face(t, Mode::Ready, 0.f, index);
   ox = oy = 0;
   flip = 1;
 
-  const uint32_t accents[] = {aqua, 0xb4f78a, gold, 0xd5b7ff};
-  const uint32_t accent = accents[index % 4];
+  const uint32_t accents[] = {aqua, 0xb4f78a, gold, 0xd5b7ff, 0xb4ec5a};
+  static_assert(sizeof accents / sizeof accents[0] == profileCount,
+                "One accent per companion");
+  const uint32_t accent = accents[index];
   const uint32_t panel = 0x1b2b4d, edge = 0x809ac6;
   auto speaker = [&](int x, int y, uint32_t color) {
     rect(x, y - 2, 3, 4, color);
@@ -39,9 +43,17 @@ void Companion::picker(uint8_t index, uint8_t volume, const char *name,
   image.setFont(&fonts::Font0);
   image.setTextSize(2);
   image.setTextColor(rgb(cream));
-  image.drawString(name, 160, 12);
-  for (int i = 0; i < 4; ++i)
-    rect(67 + 7 * i, 12, 5, 2, i == index ? accent : shade);
+  image.drawString(name, 160, 10);
+  for (int i = 0; i < int(profileCount); ++i)
+    rect(80 - int(profileCount) * 7 / 2 + 7 * i, 10, 5, 1,
+         i == index ? accent : shade);
+  if (available) {
+    bevel(53, 12, 54, 8, 2, quick ? gold : accent);
+    image.setFont(&fonts::Font0);
+    image.setTextSize(1);
+    image.setTextColor(rgb(ink));
+    image.drawString(quick ? "Fast voice" : "Character voice", 160, 32);
+  }
   speaker(115, 15, volume ? gold : edge);
   for (int i = 0; i < 10; ++i)
     rect(125 + 3 * i, 12, 2, 5, i < volume ? gold : shade);

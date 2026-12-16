@@ -7,6 +7,7 @@ import json
 import os
 import select
 import shutil
+import socket
 import ssl
 import subprocess
 import sys
@@ -389,6 +390,10 @@ def check_search(base, folder):
             "host 127.0.0.1",
         ]:
             assert "sources" not in request("/v1/turns", {"text": private})
+        request(
+            "/v1/turns/spoken?voice=am_fenrir",
+            {"text": "Tell me a story about a goblin."},
+        )
         assert not Stub.plans
         for ordinary in ["hello", "bad plan"]:
             assert "sources" not in request("/v1/turns", {"text": ordinary})
@@ -484,6 +489,76 @@ def check_spoken():
     )
 
 
+def check_listen(base, folder):
+    # Simulate a partial that must never be forwarded, and a failed GPU.
+    speech = folder / "speech"
+    for name in ["listen", "piper", "gpu"]:
+        (speech / name).mkdir(parents=True)
+    (speech / "gpu/worker").touch()
+    helper = speech / "helper"
+    helper.write_text("""#!/usr/bin/env python3
+import sys
+while size := sys.stdin.buffer.read(4):
+    frame = sys.stdin.buffer.read(int.from_bytes(size, 'little'))
+    result = b'SEARCH NOW' if sys.argv[1]=='listen' else bytes(128)
+    sys.stdout.buffer.write(len(result).to_bytes(4,'little') + result)
+    sys.stdout.buffer.flush()
+""")
+    helper.chmod(0o700)
+    ENV["FAMILIAR_SPEECH_DIR"] = str(speech)
+    with daemon(base, folder):
+        status = request("/v1/status")
+        assert status["live_captions"] and status["quick_voice"]
+        response = request("/v1/audio/speech", {"text": "Hi", "voice": "piper_lessac"})
+        with wave.open(io.BytesIO(response)) as wav:
+            assert wav.getframerate() == 22050
+        request("/v1/audio/listen", token=False, code=401)
+        url = urllib.parse.urlsplit(ENV["FAMILIAR_URL"])
+        token = Path(ENV["FAMILIAR_TOKEN_FILE"]).read_text().strip()
+        auth = f"Authorization: Bearer {token}\r\n"
+        headers = (
+            "GET /v1/audio/listen HTTP/1.1\r\n"
+            f"Host: {url.netloc}\r\n"
+            "Connection: Upgrade\r\nUpgrade: websocket\r\n"
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+            f"Sec-WebSocket-Version: 13\r\n{auth}\r\n"
+        )
+        calls = len(Stub.calls), len(Stub.queries), len(Stub.plans)
+        before = request("/v1/conversations")
+        sock = socket.create_connection((url.hostname, url.port), timeout=5)
+        if url.scheme == "https":
+            ctx = ssl.create_default_context(cafile=ENV["FAMILIAR_CA_CERT"])
+            sock = ctx.wrap_socket(sock, server_hostname=url.hostname)
+        with sock, sock.makefile("rb") as stream:
+            sock.sendall(headers.encode())
+            assert stream.readline().startswith(b"HTTP/1.1 101 ")
+            while stream.readline().strip():
+                pass
+
+            def frame(op, body):
+                n = len(body)
+                header = (
+                    bytes([op, 128 + n])
+                    if n < 126
+                    else bytes([op, 254]) + n.to_bytes(2, "big")
+                )
+                mask = os.urandom(4)
+                sock.sendall(
+                    header + mask + bytes(k ^ mask[i % 4] for i, k in enumerate(body))
+                )
+
+            frame(130, bytes(5120))
+            assert stream.read(13) == b"\x81\x0bPsearch now"
+            frame(130, bytes(5120))
+            frame(130, bytes(5120))
+            frame(129, b"end")
+            assert stream.read(13) == b"\x81\x0bFmock voice"
+        assert calls == (len(Stub.calls), len(Stub.queries), len(Stub.plans))
+        assert before == request("/v1/conversations")
+    del ENV["FAMILIAR_SPEECH_DIR"]
+    print("PASS live captions, auth, GPU fallback, zero side effects and fast speech")
+
+
 def check(folder, base, *, tls):
     folder.mkdir()
     Stub.calls.clear()
@@ -558,7 +633,7 @@ def check(folder, base, *, tls):
         assert "private" not in str(error)
         history = request("/v1/conversations/" + cid)
         assert len(history["turns"]) == 2 and "PRIVATE" not in str(history)
-        voices = ["af_heart", "bf_emma", "am_puck", "bm_fable"]
+        voices = ["af_heart", "bf_emma", "am_puck", "bm_fable", "am_fenrir"]
         assert request("/v1/status")["voice_choices"] == voices
         for voice in voices:
             data = {"text": "Hi", "voice": voice}
@@ -581,6 +656,7 @@ def check(folder, base, *, tls):
         assert json.loads(cli("list"))["conversations"][0]["turns"] == 2
         check_spoken()
     check_search(base, folder)
+    check_listen(base, folder)
     print(
         f"PASS ({'HTTPS' if tls else 'HTTP'}): auth, limits, retries, failure isolation, MCP/CLI/REST continuity, WAV, cold restore"
     )

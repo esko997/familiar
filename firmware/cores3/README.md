@@ -35,8 +35,13 @@ and active responses keep the display awake.
 The board keeps its active conversation ID in RAM. Restart to start a new
 thread. Use `familiar list` and `familiar history ID` to see the full exchanges.
 The microphone is active only during a physical hold. The camera is unused.
-A completed recording is sent as one request. Stopping drops any remaining
-reply on the board. A request that already reached the service may still
+With live captions enabled, microphone audio travels to Familiar during the
+hold over authenticated WSS. The companion nods when new words appear.
+Captions are provisional. Only the transcript returned after release can
+start a turn. The board keeps the recording in RAM until then and falls back
+to uploading it as a WAV if streaming fails or is unavailable.
+
+Stopping drops any remaining reply on the board. A request that already reached the service may still
 finish and appear in history. Wait for the network task to finish before
 asking another question.
 
@@ -48,7 +53,7 @@ without a working IMU keeps its usual idle and voice animations.
 ## Choose a companion
 
 **Double-tap** while the companion is idle or dozing. Keep both taps brief.
-The arrows cycle through the four companions. The speaker buttons change
+The arrows cycle through the five companions. The speaker buttons change
 volume from 0 to 10. Tap the volume indicator at the top right to mute or
 restore the previous level while editing. At zero the screen still shows
 the answer. Use **Save** to keep your changes.
@@ -59,7 +64,18 @@ the answer. Use **Save** to keep your changes.
 | **Ember · Puck** | **Vesper · Fable** |
 | ![A tiny dragon under a sunset](docs/ember.png) | ![A purple owl under a full moon](docs/vesper.png) |
 
-These are screen captures from the CoreS3. **Preview** plays a short
+The four images above are CoreS3 captures from the earlier picker. The fifth
+companion is **Pip · Fenrir**, a goblin with a patched cap, one gold hoop
+and ears that perk up as you talk. Tap left from Orbit to meet Pip.
+
+![Pip at rest, listening, smiling and asleep](docs/pip.png)
+
+This strip was rendered from the firmware drawing code on a desktop.
+The actual display shows one pose at a time with controls and text.
+
+On a server advertising Fast speech, tap **Character voice** at the top
+center to switch to **Fast voice**. It uses the same Piper voice for every
+companion. Tap again for each character's own voice. **Preview** plays a short
 introduction through the speech service. Tap Preview again to stop.
 The microphone stays off and previews create no conversation entries.
 
@@ -166,13 +182,15 @@ c++ -std=c++11 -Wall -Wextra -Werror test/audio_test.cpp -o .venv/audio-test
 
 The network task processes one turn at a time. It uses the authenticated
 `/v1/audio/transcriptions`, `/v1/turns` and `/v1/audio/speech` routes.
-With Familiar 0.6.0 and enough free PSRAM, unmuted devices use
+With Familiar 0.6.0 or later and enough free PSRAM, unmuted devices use
 [spoken turns](../../README.md#spoken-turns) to fetch the opening audio
 and caption together. The device can queue up to five more clips at sentence or clause boundaries.
 The serial log reports `FIRST_AUDIO_MS` from release to queuing the first
 clip for playback. USB `info` also reports screen, battery and USB status.
 
-Input is mono 16 kHz PCM. Playback accepts mono 16-bit PCM WAV up to
+With firmware 0.6.0 and a server advertising `live_captions`, the device
+uses the [listening socket](../../README.md#live-listening) and sends
+160 ms chunks while recording. Input is mono 16 kHz PCM. Playback accepts mono 16-bit PCM WAV up to
 2 MiB per clip. With enough free PSRAM, the device splits longer passages
 at a sentence boundary and plays the opening while fetching the remainder.
 A slow connection or speech service can leave a pause. Short replies use

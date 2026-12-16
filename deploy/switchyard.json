@@ -2,12 +2,13 @@
   "apiVersion": "switchyard/v1alpha3",
   "kind": "Application",
   "id": "familiar",
-  "revision": 8,
+  "revision": 9,
   "role": "template",
   "name": "Familiar",
-  "purpose": "Personal assistant with authenticated HTTPS conversations, optional SearXNG search with follow-up context, overlapping answer and speech generation, selectable local voices, a read-only CoreS3 update feed and stdio MCP clients. Supply the read-only release, a private initialized data directory including a TLS certificate and key and the expected binary SHA-256.",
+  "purpose": "Personal assistant with authenticated HTTPS conversations, optional SearXNG search with follow-up context, live captions, optional GPU transcription and selectable local voices, a read-only CoreS3 update feed and stdio MCP clients. Supply the read-only release, a private initialized data directory including a TLS certificate and key and the expected binary SHA-256.",
   "parameters": [
     {"id":"release-sha","format":"text","description":"Expected SHA-256 of the release binary."},
+    {"id":"speech-sha","format":"text","description":"SHA-256 of the trusted speech bundle manifest or off.","default":"off"},
     {"id":"llm-url","format":"text","description":"Chat API base including /v1."},
     {"id":"model","format":"text","description":"Chat model alias.","default":"qwen4-35b-a3b-avalon"},
     {"id":"search-url","format":"text","description":"Full SearXNG /search URL or off to disable search.","default":"off"},
@@ -40,9 +41,10 @@
             "name": "server",
             "image": "docker.io/library/debian:bookworm-slim@sha256:311f7a192fd9a92b165a86b32fa3aae9005b11849bfb1db2d4fd784559ee464f",
             "command": ["/bin/sh","-ec"],
-            "args": ["umask 077; cd /opt/familiar; exe=\"familiar-$FAMILIAR_SHA256\"; test \"$(sha256sum \"$exe\")\" = \"$FAMILIAR_SHA256  $exe\"; FAMILIAR_TIMEZONE=$(cat /etc/familiar/timezone); export FAMILIAR_TIMEZONE; search=$(cat /etc/familiar/search); if test \"$search\" != off; then export FAMILIAR_SEARXNG_URL=\"$search\"; fi; FAMILIAR_LLM_URL=$(cat /etc/familiar/llm); FAMILIAR_MODEL=$(cat /etc/familiar/model); FAMILIAR_STT_URL=$(cat /etc/familiar/stt); FAMILIAR_TTS_URL=$(cat /etc/familiar/tts); export FAMILIAR_LLM_URL FAMILIAR_MODEL FAMILIAR_STT_URL FAMILIAR_TTS_URL; exec \"./$exe\" serve"],
+            "args": ["umask 077; cd /opt/familiar; exe=\"familiar-$FAMILIAR_SHA256\"; test \"$(sha256sum \"$exe\")\" = \"$FAMILIAR_SHA256  $exe\"; if test \"$FAMILIAR_SPEECH_SHA256\" != off; then d=\"speech-$FAMILIAR_SPEECH_SHA256\"; (cd \"$d\"; test \"$(sha256sum checksums)\" = \"$FAMILIAR_SPEECH_SHA256  checksums\"; sha256sum --quiet -c checksums); export FAMILIAR_SPEECH_DIR=\"/opt/familiar/$d\"; fi; FAMILIAR_TIMEZONE=$(cat /etc/familiar/timezone); export FAMILIAR_TIMEZONE; search=$(cat /etc/familiar/search); if test \"$search\" != off; then export FAMILIAR_SEARXNG_URL=\"$search\"; fi; FAMILIAR_LLM_URL=$(cat /etc/familiar/llm); FAMILIAR_MODEL=$(cat /etc/familiar/model); FAMILIAR_STT_URL=$(cat /etc/familiar/stt); FAMILIAR_TTS_URL=$(cat /etc/familiar/tts); export FAMILIAR_LLM_URL FAMILIAR_MODEL FAMILIAR_STT_URL FAMILIAR_TTS_URL; exec \"./$exe\" serve"],
             "env": [
               {"name":"FAMILIAR_SHA256","value":"{{release-sha}}"},
+              {"name":"FAMILIAR_SPEECH_SHA256","value":"{{speech-sha}}"},
               {"name":"FAMILIAR_LISTEN","value":"0.0.0.0:8787"},
               {"name":"FAMILIAR_DB","value":"/data/familiar.db"},
               {"name":"FAMILIAR_CORES3_OTA","value":"/opt/familiar/cores3.ota"},
@@ -67,6 +69,9 @@
       }
     }
   }],
+  "devices": [
+    {"id":"render","component":"server","container":"server","host_path":"/dev/dri/renderD128","description":"Shared Vulkan inference for final voice transcription, with no display or KFD access."}
+  ],
   "datasets": [
     {"id":"release","snapshot":"files-quiesced","verify":"sha256-manifest","writers":["server"],"readers":["server"]},
     {"id":"data","snapshot":"files-quiesced","verify":"sha256-manifest","writers":["server"],"readers":["server"]}

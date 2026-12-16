@@ -1,4 +1,5 @@
 mod client;
+mod live;
 mod mcp;
 mod search;
 mod server;
@@ -107,6 +108,9 @@ pub struct Serve {
     stt: Option<String>,
     #[arg(long, env = "FAMILIAR_TTS_URL")]
     tts: Option<String>,
+    /// Directory containing optional local caption and fast-voice workers.
+    #[arg(long, env = "FAMILIAR_SPEECH_DIR")]
+    speech_dir: Option<PathBuf>,
     #[arg(long, env = "FAMILIAR_VOICE", default_value = "af_heart")]
     voice: String,
     #[arg(long, env="FAMILIAR_TIMEOUT", default_value_t=60, value_parser=clap::value_parser!(u64).range(1..=300))]

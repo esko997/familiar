@@ -10,16 +10,24 @@ constexpr Profile profiles[] = {
     {"Moss", "Emma", "bf_emma", "I'm Moss. Let's take the quiet path."},
     {"Ember", "Puck", "am_puck", "I'm Ember! What shall we invent today?"},
     {"Vesper", "Fable", "bm_fable", "Vesper here. The stars are out."},
+    {"Pip", "Fenrir", "am_fenrir",
+     "Pip the goblin, at your service! Got any snacks?"},
 };
 constexpr size_t profileCount = sizeof profiles / sizeof profiles[0];
 
 struct Choice {
   uint8_t index = 0;
   uint8_t volume = 5;
-  uint16_t packed() const { return (uint16_t(volume) << 8) | index; }
+  bool quick = false;
+  uint16_t packed() const {
+    return (uint16_t(volume) << 8) | index | (quick ? 0x8000 : 0);
+  }
   static Choice unpack(uint16_t n) {
     Choice c;
+    bool quick = n & 0x8000;
+    n &= 0x7fff;
     if ((n & 255) < profileCount && (n >> 8) <= 10) {
+      c.quick = quick;
       c.index = n & 255;
       c.volume = n >> 8;
     }

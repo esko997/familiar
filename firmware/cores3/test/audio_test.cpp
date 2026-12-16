@@ -6,6 +6,7 @@
 #include "../src/picker.h"
 #include "../src/profiles.h"
 #include "../src/spoken.h"
+#include "../src/stream.h"
 #include <cassert>
 #include <fstream>
 #include <vector>
@@ -96,6 +97,20 @@ int main(int argc, char **argv) {
     assert(abs(m.horizontal()) <= 11 && abs(m.vertical()) <= 3 &&
            abs(m.sway()) <= 3);
   }
+  Capture capture;
+  capture.start();
+  assert(!capture.complete.load() && !capture.released.load());
+  capture.finish(5120);
+  assert(capture.complete.load() == 5120 && capture.released.load());
+  uint8_t key[] = {1, 5, 7, 2};
+  uint8_t raw[5120] = {}, encoded[5128] = {};
+  assert(wire::frame(encoded, 2, raw, 5120, key) == 5128);
+  assert(encoded[0] == 130 && encoded[1] == 254 && encoded[2] == 20 &&
+         encoded[3] == 0);
+  for (int i = 0; i < 5120; ++i)
+    assert(encoded[i + 8] == key[i % 4]);
+  assert(wire::frame(encoded, 1, (const uint8_t *)"end", 3, key) == 9);
+  assert(encoded[0] == 129 && encoded[1] == 131 && (encoded[6] ^ 1) == 'e');
   Choice choice;
   assert(choice.index == 0 && choice.volume == 5 && choice.gain() == 104);
   choice.step(-1);
@@ -106,6 +121,9 @@ int main(int argc, char **argv) {
     for (uint8_t v = 0; v <= 10; ++v) {
       choice.index = i;
       choice.volume = v;
+      choice.quick = true;
+      assert(Choice::unpack(choice.packed()).quick);
+      choice.quick = false;
       assert(Choice::unpack(choice.packed()).packed() == choice.packed());
       assert(bool(choice.gain()) == bool(v));
     }
@@ -127,6 +145,7 @@ int main(int argc, char **argv) {
   assert(pickAt(160, 110) == Pick::None && pickAt(-1, 215) == Pick::None);
   assert(pickAt(49, 22) == Pick::Updates);
   assert(pickAt(270, 22) == Pick::Mute);
+  assert(pickAt(160, 22) == Pick::Speed);
   assert(pickAt(219, 22) == Pick::None);
   assert(pickAt(270, 52) == Pick::None);
   assert(updateAt(200, 200) == UpdateButton::Action);
@@ -174,6 +193,8 @@ int main(int argc, char **argv) {
   put(bytes + 40, 1);
   put(bytes + 4, UINT32_MAX);
   put(bytes + 50, UINT32_MAX);
+  put(bytes + 24, 22050);
+  assert(parse(bytes, 70, out) && out.count == 8 && out.rate == 22050);
   put(bytes + 24, 24000);
   assert(parse(bytes, 70, out) && out.count == 8 && out.rate == 24000);
   put(bytes + 40, UINT32_MAX);
@@ -182,6 +203,7 @@ int main(int argc, char **argv) {
     std::ifstream file(argv[1], std::ios::binary);
     std::vector<uint8_t> data((std::istreambuf_iterator<char>(file)), {});
     assert(parse(data.data(), data.size(), out));
-    assert(out.rate == 24000 && out.count && level(out.pcm, out.count) > 100);
+    assert((out.rate == 24000 || out.rate == 22050) && out.count &&
+           level(out.pcm, out.count) > 100);
   }
 }

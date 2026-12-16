@@ -4,6 +4,7 @@ enum class Pick {
   None,
   Updates,
   Mute,
+  Speed,
   Previous,
   Next,
   Quieter,
@@ -30,6 +31,8 @@ constexpr Key keys[] = {
 static inline Pick pickAt(int x, int y) {
   if (x >= 0 && x < 100 && y >= 0 && y < 52)
     return Pick::Updates;
+  if (x >= 104 && x < 216 && y >= 0 && y < 52)
+    return Pick::Speed;
   if (x >= 220 && x < 320 && y >= 0 && y < 52)
     return Pick::Mute;
   for (const auto &key : picker_ui::keys)

@@ -140,6 +140,11 @@ void pick(Pick action) {
     updatePage = ota::Page::Idle;
     updateLine = ota::enabled() ? "Check for updates" : "USB setup required";
     break;
+  case Pick::Speed:
+    if (quickVoice.load())
+      draft.quick = !draft.quick;
+    notice = "";
+    break;
   case Pick::Mute:
     if (draft.volume) {
       restoreVolume = draft.volume;
@@ -287,6 +292,15 @@ void handleUpdates() {
     busy = !update.done;
     if (stopLatch.discard(update.done))
       continue;
+    if (update.mode == Mode::Listening) {
+      if (mode == Mode::Listening) {
+        face.heard(millis());
+        message = update.message;
+        if (message.length() > 54)
+          message.remove(0, message.length() - 54);
+      }
+      continue;
+    }
     if (update.page != ota::Page::Closed) {
       updateLine = update.message;
       updatePage = update.page;
@@ -341,6 +355,11 @@ void startListening() {
     show(Mode::Error, "Mic unavailable");
     return;
   }
+  if (liveCaptions.load()) {
+    capture.start();
+    Request request{Job::Stream, chosen, 0};
+    busy = xQueueSend(requests, &request, 0) == pdTRUE;
+  }
   show(Mode::Listening, "Release to ask");
 }
 void stopListening(bool failed = false) {
@@ -356,6 +375,10 @@ void stopListening(bool failed = false) {
                            samples));
   Serial.printf("CAPTURE %u %d\n", unsigned(samples), peak);
   meter = 0;
+  if (busy && (failed || samples < audio::sampleRate / 3 || peak < 90)) {
+    stopLatch.stop(true, millis());
+    capture.finish(0);
+  }
   if (failed) {
     show(Mode::Error, "Mic unavailable");
     return;
@@ -366,7 +389,12 @@ void stopListening(bool failed = false) {
   }
   releaseAt = start;
   timing = true;
-  submit(Job::Voice, audio::wrap(sound, samples));
+  size_t bytes = audio::wrap(sound, samples);
+  if (busy) {
+    show(Mode::Transcribing, "Checking words...");
+    capture.finish(bytes - audio::header);
+  } else
+    submit(Job::Voice, bytes);
 }
 void recordFrame() {
   auto *pcm = reinterpret_cast<int16_t *>(sound + audio::header);
@@ -375,6 +403,8 @@ void recordFrame() {
   if (complete > checked) {
     int level = audio::level(pcm + checked, complete - checked);
     checked = complete;
+    if (busy)
+      capture.complete.store(complete * 2);
     peak = std::max(peak, level);
     meter = std::min(1.f, sqrtf(level / 9500.f));
   }
@@ -696,8 +726,9 @@ void loop() {
         face.firmware(updatePage, updateLine);
       else {
         auto &profile = profiles[draft.index];
-        face.picker(draft.index, draft.volume, profile.name, profile.voice,
-                    notice);
+        face.picker(draft.index, draft.volume, profile.name,
+                    draft.quick && quickVoice.load() ? "Piper" : profile.voice,
+                    notice, draft.quick, quickVoice.load());
       }
     }
     delay(2);

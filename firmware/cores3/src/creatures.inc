@@ -1,7 +1,7 @@
 // Draw the companions in layers, from the far wings to the moving pupils.
 // All positions are on the same half-resolution grid as the original face.
 void Companion::creature(uint8_t index, float t, Mode mode, float level) {
-  const bool moss = index == 1, ember = index == 2;
+  const bool moss = index == 1, ember = index == 2, goblin = index == 4;
   const bool sleep = mode == Mode::Doze, hear = mode == Mode::Listening,
              talk = mode == Mode::Speaking,
              think = mode == Mode::Thinking || mode == Mode::Linking ||
@@ -10,7 +10,7 @@ void Companion::creature(uint8_t index, float t, Mode mode, float level) {
   const float phase = t * (sleep ? 1.8f : happy ? 6.f : 2.6f);
   const int pulse = hear || talk ? lroundf(2 * level) : 0;
   ox = 80 + motion.horizontal();
-  oy = 54 + motion.vertical() +
+  oy = 54 + nod + motion.vertical() +
        (sleep  ? 4
         : hear ? -2
                : 0) +
@@ -196,6 +196,82 @@ void Companion::creature(uint8_t index, float t, Mode mode, float level) {
     curved(-13, 2, 26, 12, 6, honey);
     rect(-5, 4, 2, 2, ruby);
     rect(3, 4, 2, 2, ruby);
+  } else if (goblin) {
+    constexpr uint32_t jade = 0x287759, green = 0x77c948, apple = 0xb4ec5a,
+                       plum = 0x642961, berry = 0xb84572, peach = 0xffad70;
+    // Pip's boots, plum coat and little brass buckle.
+    for (int s : {-1, 1}) {
+      flip = s;
+      int foot = sleep ? 0 : lroundf(sinf(phase + s) * 2);
+      bevel(4, 26 + foot, 13, 11, 3, ink);
+      bevel(6, 28 + foot, 9, 6, 2, 0x924546);
+      rect(9, 29 + foot, 4, 2, peach);
+    }
+    flip = 1;
+    curved(-18, 6, 36, 26, 10, ink);
+    bevel(-15, 14, 30, 15, 4, plum);
+    rect(-15, 23, 30, 4, ink);
+    bevel(-4, 22, 8, 6, 1, gold);
+    rect(-2, 24, 4, 2, plum);
+    for (int s : {-1, 1}) {
+      flip = s;
+      int lift = hear ? -4 - pulse - nod : happy ? -6 : motion.sway() * s;
+      bevel(12, 17 + lift, 11, 12, 4, ink);
+      bevel(14, 18 + lift, 7, 8, 3, green);
+      rect(14, 19 + lift, 4, 3, apple);
+      // Long pointed ears flex at their roots. One gold hoop.
+      int sweep = (sleep  ? 8
+                   : hear ? -4 - pulse - nod
+                          : lroundf(sinf(phase + s))) +
+                  motion.sway() * s;
+      for (int i = 0; i < 23; ++i) {
+        int top = -7 - i / 2 + sweep * i / 22;
+        int h = 20 - i * 18 / 22;
+        rect(21 + i, top, 1, h, ink);
+        if (i < 20)
+          rect(21 + i, top + 2, 1, h - 4, green);
+        if (i < 15)
+          rect(21 + i, top + 5, 1, h - 9, 0xe78655);
+      }
+      if (s == 1) {
+        int y = -3 + sweep / 2;
+        bevel(29, y, 8, 10, 3, ink);
+        bevel(30, y + 1, 6, 8, 2, gold);
+        rect(32, y + 3, 2, 4, ink);
+        rect(30, y + 3, 2, 2, cream);
+      }
+    }
+    flip = 1;
+    curved(-27, -20, 54, 40, 16, ink);
+    curved(-25, -18, 50, 36, 15, jade);
+    curved(-24, -17, 48, 32, 14, green);
+    curved(-20, -13, 40, 25, 11, apple);
+    // A lopsided berry cap with a stitched patch.
+    bevel(-21, -27, 40, 14, 6, ink);
+    bevel(-9, -32, 30, 13, 5, ink);
+    bevel(9, -30, 16, 13, 4, ink);
+    bevel(-18, -25, 36, 10, 4, berry);
+    bevel(-7, -30, 25, 11, 4, berry);
+    bevel(11, -28, 12, 10, 3, plum);
+    rect(-3, -29, 10, 2, 0xff8391);
+    bevel(-25, -19, 50, 10, 4, ink);
+    bevel(-23, -17, 46, 6, 2, plum);
+    rect(-17, -17, 23, 2, berry);
+    bevel(-14, -19, 8, 9, 1, peach);
+    rect(-11, -18, 2, 7, berry);
+    rect(-13, -15, 6, 2, berry);
+    // Freckles, lifted eyebrow and a button nose.
+    for (int s : {-1, 1}) {
+      flip = s;
+      rect(15, 3, 2, 2, jade);
+      rect(18, 1, 2, 2, jade);
+      int brow = (think || hear) && s < 0 ? -9 : -7;
+      bevel(7, brow, 9, 3, 1, ink);
+    }
+    flip = 1;
+    bevel(-4, 0, 8, 5, 2, green);
+    rect(-2, 1, 3, 2, cream);
+    rect(-2, 4, 5, 1, jade);
   } else {
     constexpr uint32_t midnight = 0x322c65, iris = 0x5553a1, dusk = 0x7777d8,
                        mist = 0xd4cdff;
@@ -266,8 +342,11 @@ void Companion::creature(uint8_t index, float t, Mode mode, float level) {
                    : motion.gaze() ? motion.gaze()
                                    : lroundf(sinf(1.4f * t));
   const int eyeY = (ember ? -3 : 1) - (think ? 2 : 0);
-  const bool owl = !moss && !ember;
-  const uint32_t glow = hear ? gold : ember ? 0xffcb58 : aqua;
+  const bool owl = index == 3;
+  const uint32_t glow = hear     ? gold
+                        : goblin ? 0xffc445
+                        : ember  ? 0xffcb58
+                                 : aqua;
   const bool blink = fmodf(t + index * .37f, 4.4f) < .15f;
   for (int s : {-1, 1}) {
     int x = s * (owl ? 12 : 10);
@@ -324,6 +403,15 @@ void Companion::creature(uint8_t index, float t, Mode mode, float level) {
       rect(3, y, 2, 2, ink);
       rect(-3, y + 1, 6, 2, ink);
     }
+    if (goblin && !sleep) {
+      for (int s : {-1, 1}) {
+        flip = s;
+        rect(5, y + 1, 4, 4, ink);
+        rect(6, y - 1, 2, 5, cream);
+        rect(5, y + 1, 4, 2, cream);
+      }
+      flip = 1;
+    }
     if (ember && !think && !sleep) {
       rect(-5, y + 1, 2, 3, 0xfffced);
       rect(3, y + 1, 2, 3, 0xfffced);
@@ -336,15 +424,15 @@ void Companion::creature(uint8_t index, float t, Mode mode, float level) {
       for (int i = 0; i < 3; ++i) {
         int h = 1 + lroundf((.7f + .3f * sinf(t * 13 + i * 2)) *
                             (i == 1 ? 9 : 6) * level);
-        rect(33 + 4 * i, -h, 2, h * 2, glow);
-        rect(33 + 4 * i, -h, 2, 1, cream);
+        rect((goblin ? 46 : 33) + 4 * i, -h, 2, h * 2, glow);
+        rect((goblin ? 46 : 33) + 4 * i, -h, 2, 1, cream);
       }
     }
     flip = 1;
   } else if (think) {
     for (int i = 0; i < 3; ++i) {
       int y = -32 + lroundf(sinf(t * 8 - i));
-      int x = (ember ? 34 : 0) - 8 + 6 * i;
+      int x = (goblin ? -34 : ember ? 34 : 0) - 8 + 6 * i;
       bevel(x, y, 4, 4, 1, int(t * 5) % 3 == i ? cream : violet);
     }
   } else if (happy) {

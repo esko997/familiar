@@ -78,6 +78,9 @@ pub fn local_only(text: &str) -> bool {
         .join(" ");
     [
         "don't search",
+        "dont search",
+        "dont browse",
+        "dont look up",
         "do not search",
         "without searching",
         "don't browse",
@@ -326,5 +329,103 @@ mod tests {
         );
         assert_eq!(hits[1].source.publisher, "two.example");
         assert_eq!(select(&rows, Period::Any, false, now).len(), 4);
+    }
+}
+
+// Skip the extra model round trip only for high-confidence spoken requests.
+// A compound question or a freshness cue goes through normal planning.
+pub fn direct_spoken(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let line = lower.trim().trim_end_matches(['.', '?', '!']);
+    if matches!(
+        line,
+        "hi" | "hey"
+            | "hello"
+            | "thanks"
+            | "thank you"
+            | "good morning"
+            | "good night"
+            | "what time is it"
+            | "what day is it"
+    ) {
+        return true;
+    }
+    if line.len() > 120
+        || line.contains(['.', '?', '!', ',', ';', ':'])
+        || [
+            "today",
+            "now",
+            "recent",
+            "current",
+            "latest",
+            "yesterday",
+            "tomorrow",
+            "this week",
+            "this year",
+            "news",
+            "live",
+            "weather",
+            "forecast",
+            "price",
+            "score",
+            "source",
+            "search",
+            "look up",
+            "browse",
+            "internet",
+            "online",
+            "web",
+            " and ",
+            "202",
+        ]
+        .iter()
+        .any(|cue| line.contains(cue))
+    {
+        return false;
+    }
+    let request = line
+        .strip_prefix("can you ")
+        .or_else(|| line.strip_prefix("could you "))
+        .unwrap_or(line);
+    [
+        "tell me a joke",
+        "tell me a story",
+        "make up a story",
+        "write a poem",
+        "write me a poem",
+        "sing me a song",
+    ]
+    .iter()
+    .any(|start| {
+        request
+            .strip_prefix(start)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(" about "))
+    }) || (request.starts_with("how does ")
+        && (request.ends_with(" work") || request.ends_with(" form")))
+}
+
+#[cfg(test)]
+mod tests_direct {
+    use super::*;
+    #[test]
+    fn shortcuts() {
+        for text in [
+            "Hello!",
+            "Can you tell me a story about a goblin?",
+            "How does a rainbow form?",
+        ] {
+            assert!(direct_spoken(text));
+        }
+        for text in [
+            "How does the latest model work?",
+            "Tell me a story about today's news.",
+            "Tell me a story. Search for cats.",
+            "Can you search the web?",
+            "Who won?",
+            "Tell me more about that",
+        ] {
+            assert!(!direct_spoken(text));
+        }
+        assert!(local_only("Dont search for orange cats."));
     }
 }

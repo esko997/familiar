@@ -4,12 +4,16 @@
 #include <HTTPClient.h>
 #include <Preferences.h>
 #include <WiFiClientSecure.h>
+#include <mbedtls/base64.h>
+#include <mbedtls/sha1.h>
 #include <sys/time.h>
 
 Settings settings{};
 uint8_t *sound = nullptr;
 audio::Clip clip;
 StopLatch stopLatch;
+Capture capture;
+std::atomic<bool> liveCaptions{false}, quickVoice{false};
 QueueHandle_t requests, updates;
 
 namespace {
@@ -85,6 +89,7 @@ void sendUpdate(Mode mode, const char *message, bool done = false,
   strlcpy(e.message, message, sizeof e.message);
   xQueueSend(updates, &e, portMAX_DELAY);
 }
+#include "listen.inc"
 void firmwareUpdate(ota::Page page, const char *message, bool done = true) {
   Update e{};
   e.page = page;
@@ -242,10 +247,14 @@ void process(Request req) {
       return;
     }
     fastVoice = doc["spoken_turns"] | false;
+    liveCaptions.store(doc["live_captions"] | false);
+    quickVoice.store(doc["quick_voice"] | false);
     sendUpdate(Mode::Ready, "Hold to talk", true);
     return;
   }
-  const auto &profile = profiles[req.choice.index];
+  auto profile = profiles[req.choice.index];
+  if (req.choice.quick && quickVoice.load())
+    profile.id = "piper_lessac";
   if (req.job == Job::Preview) {
     if (speak(profile.preview, profile))
       sendUpdate(Mode::Speaking, profile.preview, true);
@@ -253,7 +262,24 @@ void process(Request req) {
       fail("Try again");
     return;
   }
+  String transcript;
   const char *prompt = nullptr;
+  if (req.job == Job::Stream) {
+    {
+      Listener listener;
+      if (!listener.listen(transcript))
+        transcript = "";
+    }
+    while (!capture.released.load())
+      delay(4);
+    if (stopLatch.cancelled()) {
+      fail("Stopped");
+      return;
+    }
+    if (!transcript.isEmpty())
+      prompt = transcript.c_str();
+    req.bytes = audio::header + capture.complete.load();
+  }
   if (req.job == Job::Demo) {
     if (!speak("What color is the daytime sky? Answer with one word.",
                profile)) {
@@ -262,7 +288,7 @@ void process(Request req) {
     }
     req.bytes = (uint8_t *)(clip.pcm + clip.count) - sound;
   }
-  {
+  if (!prompt) {
     int got = call("/v1/audio/transcriptions", sound, req.bytes, true);
     if (!got) {
       fail(failure);

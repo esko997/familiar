@@ -70,6 +70,8 @@ struct App {
     turns: Semaphore,
     speech: Semaphore,
     firmware: Semaphore,
+    captions: Option<crate::live::Worker>,
+    capture: Semaphore,
 }
 type Shared = Arc<App>;
 
@@ -98,8 +100,12 @@ async fn auth(State(secret): State<Arc<String>>, request: Request, next: Next) -
 
 async fn status(State(app): State<Shared>) -> Json<Value> {
     let c = &app.upstream.config;
+    let mut voices = crate::upstream::VOICES.to_vec();
+    if app.upstream.quick.is_some() {
+        voices.push(crate::live::QUICK)
+    }
     Json(
-        json!({"name":"Familiar","voice_choices":crate::upstream::VOICES,"version":env!("CARGO_PKG_VERSION"),"model":c.model,
+        json!({"name":"Familiar","voice_choices":voices,"live_captions":app.captions.is_some(),"quick_voice":app.upstream.quick.is_some(),"version":env!("CARGO_PKG_VERSION"),"model":c.model,
         "search_configured":app.upstream.search_url.is_some(),"timezone":c.timezone,
         "spoken_turns":c.tts.is_some(), "transcription_configured":c.stt.is_some(),"speech_configured":c.tts.is_some()}),
     )
@@ -214,7 +220,9 @@ async fn spoken_turn(
     Query(v): Query<Voice>,
     Json(input): Json<Ask>,
 ) -> Result<Response> {
-    if !crate::upstream::VOICES.contains(&v.voice.as_str()) {
+    if !crate::upstream::VOICES.contains(&v.voice.as_str())
+        && !(v.voice == crate::live::QUICK && app.upstream.quick.is_some())
+    {
         return Err(Failure::BadInput);
     }
     if app.upstream.config.tts.is_none() {
@@ -271,6 +279,46 @@ async fn transcribe(State(app): State<Shared>, audio: Bytes) -> Result<Json<Valu
     Ok(Json(app.upstream.transcribe(audio.to_vec()).await?))
 }
 
+async fn listen(
+    State(app): State<Shared>,
+    upgrade: axum::extract::WebSocketUpgrade,
+) -> Result<Response> {
+    use axum::extract::ws::Message;
+    if app.captions.is_none() {
+        return Err(Failure::Unavailable);
+    }
+    Ok(upgrade
+        .max_frame_size(8192)
+        .max_message_size(8192)
+        .on_upgrade(move |mut socket| async move {
+            let Ok(_capture) = app.capture.try_acquire() else {
+                return;
+            };
+            let Some(worker) = app.captions.as_ref() else {
+                return;
+            };
+            let Ok(Ok(wav)) = tokio::time::timeout(
+                std::time::Duration::from_secs(22),
+                crate::live::capture(&mut socket, worker),
+            )
+            .await
+            else {
+                return;
+            };
+            let Ok(_permit) = app.speech.try_acquire() else {
+                return;
+            };
+            let result = app.upstream.transcribe(wav).await;
+            drop(_permit);
+            if let Ok(result) = result
+                && let Some(text) = result["text"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty() && s.len() <= 2048)
+            {
+                let _ = socket.send(Message::Text(format!("F{text}").into())).await;
+            }
+        }))
+}
 async fn shutdown() {
     let mut term =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM");
@@ -291,9 +339,37 @@ pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
     let db = store::open(&config.database).await?;
     let client = http(config.timeout, None)?;
+    let (captions, quick, decoder) = if let Some(path) = &config.speech_dir {
+        let root = path.canonicalize()?;
+        anyhow::ensure!(
+            root.join("helper").is_file()
+                && root.join("listen").is_dir()
+                && root.join("piper").is_dir(),
+            "Incomplete speech directory"
+        );
+        let captions = crate::live::Worker::new(&root, "listen");
+        let quick = crate::live::Worker::new(&root, "piper");
+        captions.preload().await;
+        quick.preload().await;
+        let decoder = if root.join("gpu/worker").is_file() {
+            let decoder = crate::live::Worker::new(&root, "gpu");
+            // Compile Vulkan kernels once before the first real hold.
+            let _ = decoder.recognize(&[0; 16000]).await;
+            Some(decoder)
+        } else {
+            None
+        };
+        (Some(captions), Some(quick), decoder)
+    } else {
+        (None, None, None)
+    };
     let app = Arc::new(App {
+        captions,
+        capture: Semaphore::new(1),
         db: db.clone(),
         upstream: Providers {
+            decoder,
+            quick,
             config,
             client,
             search_url,
@@ -304,6 +380,7 @@ pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
         firmware: Semaphore::new(1),
     });
     let routes = Router::new()
+        .route("/v1/audio/listen", get(listen))
         .route("/v1/turns", post(ask))
         .route("/v1/turns/spoken", post(spoken_turn))
         .route("/v1/conversations", get(list))
