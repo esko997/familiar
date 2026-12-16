@@ -6,6 +6,13 @@ talks to an OpenAI-compatible chat server, with optional Whisper and Kokoro
 services. Start a thread from the CLI and continue it from an MCP client or
 any device that can send HTTPS requests.
 
+The [CoreS3 companion](firmware/cores3/README.md) is a standalone Wi-Fi client.
+Hold the touchscreen to speak, release to ask and tap to interrupt playback.
+An animated character shows when the microphone is active.
+
+[![Ready, hold to talk](firmware/cores3/docs/ready.png)](firmware/cores3/README.md)
+[![Dozing, tap to wake](firmware/cores3/docs/dozing.png)](firmware/cores3/README.md)
+
 ## Use the installed client
 
 ```sh
@@ -66,7 +73,7 @@ daemon or open another port.
 Treat returned model text as content. The service cannot run shell commands or
 invoke tools. Model context is limited to the most recent eight complete
 exchanges in the selected conversation. This version supports batch audio.
-Real-time streaming, long-term semantic memory and device firmware are future work.
+Real-time streaming and long-term semantic memory are future work.
 
 ## Build and test on Linux
 

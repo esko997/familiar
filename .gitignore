@@ -17,3 +17,10 @@ __pycache__/
 *.sqlite*
 *.wav
 *.log
+.pio/
+.venv/
+*.bin
+*.elf
+*.map
+*.local.json
+*.ppm

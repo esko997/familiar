@@ -1,0 +1,267 @@
+#include "companion.h"
+#include <math.h>
+
+namespace {
+constexpr uint32_t ink = 0x0b1431, shade = 0x344366, cream = 0xffefd0,
+                   aqua = 0x75ffe0, mint = 0x3ed7d0, orange = 0xff9154,
+                   gold = 0xffcc82, violet = 0xb2a0fa;
+uint16_t rgb(uint32_t c) { return M5.Display.color565(c >> 16, c >> 8, c); }
+const uint32_t sky[] = {0x152345, 0x19284f, 0x1d3059, 0x243966, 0x304475,
+                        0x3e5283, 0x5a5890, 0x8b689a, 0xd48a99};
+} // namespace
+const char *label(Mode mode) {
+  static const char *names[] = {
+      "SETUP",    "LINKING", "READY",    "DOZING", "LISTENING", "TRANSCRIBING",
+      "THINKING", "ANSWER",  "SPEAKING", "READY",  "OFFLINE"};
+  return names[unsigned(mode)];
+}
+bool Companion::begin() {
+  image.setColorDepth(16);
+  image.setPsram(true);
+  if (!image.createSprite(320, 240))
+    return false;
+  image.setTextWrap(false);
+  return true;
+}
+// Draw on an integer half-resolution grid. Keep the type at native resolution.
+void Companion::rect(int x, int y, int w, int h, uint32_t color) {
+  if (w > 0 && h > 0)
+    image.fillRect(2 * (ox + (flip > 0 ? x : -x - w)), 2 * (oy + y), 2 * w,
+                   2 * h, rgb(color));
+}
+void Companion::bevel(int x, int y, int w, int h, int k, uint32_t color) {
+  rect(x + k, y, w - 2 * k, h, color);
+  rect(x, y + k, w, h - 2 * k, color);
+  if (k > 1) {
+    rect(x + 1, y + k - 1, w - 2, h - 2 * k + 2, color);
+    rect(x + k - 1, y + 1, w - 2 * k + 2, h - 2, color);
+  }
+}
+void Companion::sparkle(int x, int y, int s, uint32_t color) {
+  rect(x - s, y, 2 * s + 1, 1, color);
+  rect(x, y - s, 1, 2 * s + 1, color);
+}
+void Companion::scene(float t) {
+  ox = oy = 0;
+  flip = 1;
+  rect(0, 0, 160, 120, 0x111c38);
+  for (int i = 0; i < 9; i++)
+    rect(0, 15 + 9 * i, 160, 9, sky[i]);
+  for (int i = 0; i < 48; i++) {
+    int x = (i * 479 % 157 + 19 * i * i) % 159, y = 17 + (i * 67 % 53);
+    if (i % 11 == 0 && sinf(t * 1.8f + i) > .35f)
+      sparkle(x, y, 1, cream);
+    else
+      rect(x, y, 1, 1, i % 3 == 0 ? 0xa5d8ef : 0x677eae);
+  }
+  bevel(16, 23, 11, 11, 4, 0xffe7b9);
+  bevel(19, 21, 10, 10, 4, sky[1]);
+  rect(25, 25, 3, 4, sky[1]);
+  for (int i = 0; i < 2; i++)
+    for (int x = 0; x < 160; x++) {
+      int y = lroundf(79 + 9 * i + 5 * sinf(x * .092f + i * 9) +
+                      3 * cosf(x * .16f + i) + 2 * sinf(x * .36f + i));
+      rect(x, y, 1, 99 - y, i ? 0x172545 : 0x353b6b);
+      if (i && x % 9 == 0) {
+        rect(x, y - 3, 1, 5, 0x172545);
+        rect(x - 1, y - 1, 3, 3, 0x172545);
+      }
+    }
+  rect(0, 98, 160, 1, 0x5a7091);
+}
+void Companion::face(float t, Mode mode, float level) {
+  const bool sleep = mode == Mode::Doze, hear = mode == Mode::Listening,
+             talk = mode == Mode::Speaking,
+             think = mode == Mode::Thinking || mode == Mode::Linking ||
+                     mode == Mode::Transcribing,
+             happy = mode == Mode::Happy || mode == Mode::Answer;
+  ox = 80;
+  oy = 54 + lroundf(1.4f * sinf(t * 2.9f) + (talk ? sinf(t * 12) : 0)) +
+       (sleep  ? 6
+        : hear ? -3
+               : 0);
+  uint32_t eye = sleep ? violet : hear ? gold : aqua;
+  if (!sleep)
+    for (int i = 0; i < 3; i++)
+      rect(-4 + 4 * i, 33 + (i % 2), 2, 3 + lroundf(sinf(t * 12 + i)),
+           i == 1 ? aqua : 0x5aa3c5);
+  bevel(-10, 21, 20, 13, 4, ink);
+  bevel(-8, 22, 16, 10, 3, 0x8799ae);
+  bevel(-13, 15, 26, 16, 4, ink);
+  bevel(-11, 16, 22, 13, 3, cream);
+  rect(-9, 25, 18, 4, 0xc1b5b0);
+  bevel(-6, 21, 12, 6, 2, shade);
+  rect(-3, 23, 6, 2, eye);
+  for (int s : {-1, 1}) {
+    flip = s;
+    int wave = happy && s == 1 ? lroundf(3 * sinf(t * 16)) - 13 : hear ? -4 : 0;
+    bevel(13, 20 + wave, 9, 9, 3, ink);
+    bevel(15, 21 + wave, 5, 6, 2, orange);
+    rect(16, 22 + wave, 3, 1, cream);
+  }
+  oy += sleep ? 3 : hear ? -1 : 0;
+  for (int s : {-1, 1}) {
+    flip = s;
+    int lift = sleep ? -7 : hear ? 4 : 0;
+    for (int i = 0; i < 13 + lift; i++) {
+      int x = 10 + i * 78 / 100, w = 16 - i * 9 / 10;
+      rect(x, -13 - i, w, 1, ink);
+      if (i < 11 + lift)
+        rect(x + 2, -13 - i, std::max(1, w - 4), 1, orange);
+      if (i < 7 + lift)
+        rect(x + 3, -13 - i, std::max(1, w - 8), 1, gold);
+    }
+    bevel(22, -8, 11, 19, 3, ink);
+    bevel(24, -6, 7, 15, 2, orange);
+    rect(28, -4, 2, 9, gold);
+    rect(26, 6, 4, 2, 0xc75c41);
+  }
+  flip = 1;
+  bevel(-28, -18, 56, 39, 8, ink);
+  bevel(-26, -16, 52, 35, 7, 0xa3a7bd);
+  bevel(-26, -16, 52, 32, 7, cream);
+  rect(-19, -15, 17, 1, 0xfffdf0);
+  bevel(-23, -12, 46, 27, 6, shade);
+  bevel(-22, -10, 44, 24, 5, ink);
+  rect(-18, -9, 12, 1, 0x293658);
+  rect(-20, -7, 2, 1, 0x293658);
+  int dir = think ? 3 : hear ? -1 : lroundf(1.4f * sinf(t * 1.5f));
+  ox += dir;
+  oy -= think ? 2 : 0;
+  for (int s : {-1, 1}) {
+    int x = s * 10;
+    if (sleep || (fmodf(t, 4.6f) > 2.9f && fmodf(t, 4.6f) < 3.04f)) {
+      rect(x - 3, 1, 7, 2, eye);
+      rect(x - 1, 3, 3, 1, eye);
+    } else if (happy) {
+      rect(x - 3, -2, 2, 4, eye);
+      rect(x + 2, -2, 2, 4, eye);
+      rect(x - 2, -4, 5, 2, eye);
+    } else {
+      bevel(x - 3, -5, 7, hear ? 10 : 9, 2, eye);
+      rect(x - 2, -4, 2, 2, 0xffffff);
+      rect(x - 1, 2, 3, 1, hear ? orange : mint);
+    }
+    rect(x - 2 + s * 4, 6, 4, 1, 0xff9684);
+  }
+  if (talk) {
+    int open = 1 + lroundf(5 * level);
+    rect(-3, 5, 7, open, eye);
+    if (open > 2)
+      rect(-2, 6, 5, open - 2, ink);
+  } else if (sleep || think)
+    rect(-1, 6, 3, 1, eye);
+  else {
+    rect(-3, 5, 1, 2, eye);
+    rect(3, 5, 1, 2, eye);
+    rect(-2, 7, 5, 1, eye);
+  }
+  ox -= dir;
+  oy += think ? 2 : 0;
+  if (hear || talk)
+    for (int s : {-1, 1})
+      for (int i = 0; i < 7; i++) {
+        int h = 1 + lroundf((sinf(t * 12 + i * 1.7f) + 1) * level *
+                            (i % 3 == 0 ? 4 : 6));
+        rect(s * (39 + 4 * i) - 1, -h, 2, h * 2, eye);
+      }
+  if (think)
+    for (int i = 0; i < 3; i++)
+      bevel(-8 + i * 7, -27 + lroundf(sinf(t * 9 - i)), 4, 4, 1,
+            int(t * 5) % 3 == i ? cream : violet);
+  if (happy) {
+    sparkle(-38, -11, 3, gold);
+    sparkle(37, -13, 2, aqua);
+    sparkle(43, -6, 1, cream);
+  }
+  if (sleep)
+    for (int i = 0; i < 2; i++) {
+      int x = 31 + i * 8, y = -19 - i * 9 + lroundf(1.5f * sinf(t * 2 + i));
+      rect(x, y, 5, 1, violet);
+      rect(x, y + 4, 5, 1, violet);
+      for (int j = 1; j < 4; j++)
+        rect(x + 4 - j, y + j, 1, 1, violet);
+    }
+}
+
+void Companion::caption(const String &text, uint32_t age) {
+  image.setTextDatum(middle_center);
+  image.setTextColor(rgb(cream));
+  if (text.length() <= 24) {
+    image.setFont(&fonts::Font0);
+    image.setTextSize(2);
+    image.drawString(text, 160, 219);
+    return;
+  }
+  image.setTextSize(1);
+  image.setFont(&fonts::Font2);
+  // 32 printable characters fit even at the widest Font2 advances in typical
+  // prose. Break each line by measured width and prefer a space.
+  size_t start = 0;
+  for (unsigned i = 0; i < 2 * (1 + (age / 3600) % 8); ++i) {
+    if (start >= text.length()) {
+      if (i % 2)
+        continue;
+      start = 0;
+    }
+    size_t end = start, space = start;
+    int width = 0;
+    while (end < text.length() &&
+           width + image.textWidth(text.substring(end, end + 1)) <= 302) {
+      if (text[end] == ' ')
+        space = end;
+      width += image.textWidth(text.substring(end, end + 1));
+      end++;
+    }
+    if (end < text.length() && space > start)
+      end = space;
+    if (i / 2 == (age / 3600) % 8)
+      image.drawString(text.substring(start, end), 160, 209 + 18 * (i % 2));
+    start = end;
+    while (text[start] == ' ')
+      start++;
+  }
+}
+void Companion::render(Mode mode, uint32_t age, const String &text, float level,
+                       bool online) {
+  float t = millis() * .001f;
+  scene(t);
+  face(t, mode, level);
+  const bool live = mode == Mode::Listening;
+  const uint32_t color = live                  ? gold
+                         : mode == Mode::Doze  ? violet
+                         : mode == Mode::Error ? orange
+                                               : aqua;
+  image.fillCircle(13, 14, 4, rgb(color));
+  image.setFont(&fonts::Font2);
+  image.setTextSize(1);
+  image.setTextColor(rgb(color));
+  image.setTextDatum(middle_left);
+  image.drawString(label(mode), 25, 14);
+  image.setTextDatum(middle_right);
+  image.setTextColor(rgb(live ? gold : 0xc3d3ed));
+  String info = mode == Mode::Speaking ? "TAP TO STOP" : "MIC OFF";
+  if (live)
+    info = "MIC ON  " + String(age / 1000) + " / 15s";
+  image.drawString(info, 285, 14);
+  for (int i = 0; i < 3; i++)
+    image.fillRect(293 + i * 6, 17 - i * 4, 4, 4 + i * 4,
+                   rgb(online ? aqua : shade));
+  caption(text, age);
+  image.pushSprite(0, 0);
+}
+void Companion::screenshot() {
+  uint8_t row[320 * 3];
+  Serial.println("RGB 320 240");
+  for (int y = 0; y < 240; y++) {
+    image.readRectRGB(0, y, 320, 1, row);
+    size_t sent = 0;
+    uint32_t start = millis();
+    while (sent < sizeof(row) && millis() - start < 700) {
+      sent += Serial.write(row + sent, sizeof(row) - sent);
+      delay(1);
+    }
+    if (sent != sizeof(row))
+      return;
+  }
+}
