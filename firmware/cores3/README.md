@@ -12,7 +12,9 @@ model calls and speech.
    **MIC ON** appears. Speak, then lift your finger. Recording stops
    automatically at 15 seconds.
 2. Watch the transcript while Familiar thinks. The board shows a short
-   passage of the reply and speaks it. Tap during playback to stop the audio.
+   passage of the reply and speaks it. **Tap once** when **TAP TO STOP**
+   appears to cancel while waiting or interrupt playback. Extra taps within
+   450 ms of a stop tap are ignored so they won't open Settings.
 3. Hold again to continue the conversation. A short tap wakes the companion
    or makes it wave. The display dims after 30 seconds at rest. You can hold
    to speak directly from the dozing screen.
@@ -20,8 +22,15 @@ model calls and speech.
 The board keeps its active conversation ID in RAM. Restart to start a new
 thread. Use `familiar list` and `familiar history ID` to see the full exchanges.
 The microphone is active only during a physical hold. The camera is unused.
-A completed recording is sent as one request. Stopping playback leaves the
-saved exchange intact.
+A completed recording is sent as one request. Stopping drops any remaining
+reply on the board. A request that already reached the service may still
+finish and appear in history. Wait for the network task to finish before
+asking another question.
+
+Tilt the board sideways to shift the companion’s gaze and move the hills
+and stars. A gentle twist animates the ears, leaves or wings. Motion stays
+on the board and never triggers a recording. Settings stay still. A board
+without a working IMU keeps its usual idle and voice animations.
 
 ## Choose a companion
 
@@ -131,8 +140,8 @@ short question, transcribes it, asks the model in a separate conversation
 and plays the answer aloud. It creates one saved exchange and leaves the
 microphone off. Serial control has no command to start a recording.
 
-The following host test covers gestures, settings, button targets and WAV
-parsing. It also accepts a path to a 24 kHz, mono, 16-bit Familiar speech WAV.
+The following host test covers gestures, motion, cancellation, settings,
+speech splitting and WAV parsing. It also accepts a path to a 24 kHz, mono, 16-bit Familiar speech WAV.
 
 ```sh
 c++ -std=c++11 -Wall -Wextra -Werror test/audio_test.cpp -o .venv/audio-test
@@ -144,7 +153,10 @@ c++ -std=c++11 -Wall -Wextra -Werror test/audio_test.cpp -o .venv/audio-test
 The network task processes one turn at a time. It uses the authenticated
 `/v1/audio/transcriptions`, `/v1/turns` and `/v1/audio/speech` routes.
 Input is mono 16 kHz PCM. Playback accepts mono 16-bit PCM WAV up to
-2 MiB. JSON responses are limited to 64 KiB. The device reads up to the
+2 MiB per clip. With enough free PSRAM, the device splits longer passages
+at a sentence boundary and plays the opening while fetching the remainder.
+A slow connection or speech service can leave a pause. Short replies use
+one request. JSON responses are limited to 64 KiB. The device reads up to the
 first 450 UTF-8 bytes of a reply and prefers a sentence boundary. The
 built-in fonts work best with English text.
 

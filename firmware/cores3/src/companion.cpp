@@ -55,6 +55,7 @@ void Companion::scene(float t, uint8_t index) {
   rect(0, 0, 160, 120, 0x111c38);
   for (int i = 0; i < 9; i++)
     rect(0, 15 + 9 * i, 160, 9, sky[i]);
+  ox = -motion.horizontal() / 5;
   for (int i = 0; i < 48; i++) {
     int x = (i * 479 % 157 + 19 * i * i) % 159, y = 17 + (i * 67 % 53);
     if (i % 11 == 0 && sinf(t * 1.8f + i) > .35f)
@@ -67,12 +68,14 @@ void Companion::scene(float t, uint8_t index) {
     bevel(19, 21, 10, 10, 4, sky[1]);
     rect(25, 25, 3, 4, sky[1]);
   }
+  ox = 0;
   for (int i = 0; i < 2; i++)
     for (int x = 0; x < 160; x++) {
-      int y = lroundf(79 + 9 * i + 5 * sinf(x * .092f + i * 9) +
-                      3 * cosf(x * .16f + i) + 2 * sinf(x * .36f + i));
+      const int hill = x + (i + 1) * motion.horizontal() / 3;
+      int y = lroundf(79 + 9 * i + 5 * sinf(hill * .092f + i * 9) +
+                      3 * cosf(hill * .16f + i) + 2 * sinf(hill * .36f + i));
       rect(x, y, 1, 99 - y, i ? 0x172545 : 0x353b6b);
-      if (i && x % 9 == 0) {
+      if (i && hill % 9 == 0) {
         rect(x, y - 3, 1, 5, 0x172545);
         rect(x - 1, y - 1, 3, 3, 0x172545);
       }
@@ -92,15 +95,17 @@ void Companion::face(float t, Mode mode, float level, uint8_t index) {
              think = mode == Mode::Thinking || mode == Mode::Linking ||
                      mode == Mode::Transcribing,
              happy = mode == Mode::Happy || mode == Mode::Answer;
-  ox = 80;
-  oy = 54 + lroundf(1.4f * sinf(t * 2.9f) + (talk ? sinf(t * 12) : 0)) +
+  ox = 80 + motion.horizontal();
+  oy = 54 + motion.vertical() +
+       lroundf(1.4f * sinf(t * 2.9f) + (talk ? sinf(t * 12) : 0)) +
        (sleep  ? 6
         : hear ? -3
                : 0);
   uint32_t eye = sleep ? violet : hear ? gold : aqua;
   if (!sleep)
     for (int i = 0; i < 3; i++)
-      rect(-4 + 4 * i, 33 + (i % 2), 2, 3 + lroundf(sinf(t * 12 + i)),
+      rect(-4 + 4 * i, 33 + (i % 2), 2,
+           3 + motion.flap() / 2 + lroundf(sinf(t * 12 + i)),
            i == 1 ? aqua : 0x5aa3c5);
   bevel(-10, 21, 20, 13, 4, ink);
   bevel(-8, 22, 16, 10, 3, 0x8799ae);
@@ -119,7 +124,7 @@ void Companion::face(float t, Mode mode, float level, uint8_t index) {
   oy += sleep ? 3 : hear ? -1 : 0;
   for (int s : {-1, 1}) {
     flip = s;
-    int lift = sleep ? -7 : hear ? 4 : 0;
+    int lift = sleep ? -7 : hear ? 4 : s * motion.sway();
     for (int i = 0; i < 13 + lift; i++) {
       int x = 10 + i * 78 / 100, w = 16 - i * 9 / 10;
       rect(x, -13 - i, w, 1, ink);
@@ -142,7 +147,10 @@ void Companion::face(float t, Mode mode, float level, uint8_t index) {
   bevel(-22, -10, 44, 24, 5, ink);
   rect(-18, -9, 12, 1, 0x293658);
   rect(-20, -7, 2, 1, 0x293658);
-  int dir = think ? 3 : hear ? -1 : lroundf(1.4f * sinf(t * 1.5f));
+  int dir = think           ? 3
+            : hear          ? -1
+            : motion.gaze() ? motion.gaze()
+                            : lroundf(1.4f * sinf(t * 1.5f));
   ox += dir;
   oy -= think ? 2 : 0;
   for (int s : {-1, 1}) {
@@ -240,7 +248,7 @@ void Companion::caption(const String &text, uint32_t age) {
   }
 }
 void Companion::render(Mode mode, uint32_t age, const String &text, float level,
-                       bool online, uint8_t index) {
+                       bool online, uint8_t index, bool canStop) {
   float t = millis() * .001f;
   scene(t, index);
   face(t, mode, level, index);
@@ -257,7 +265,7 @@ void Companion::render(Mode mode, uint32_t age, const String &text, float level,
   image.drawString(label(mode), 25, 14);
   image.setTextDatum(middle_right);
   image.setTextColor(rgb(live ? gold : 0xc3d3ed));
-  String info = mode == Mode::Speaking ? "TAP TO STOP" : "MIC OFF";
+  String info = canStop ? "TAP TO STOP" : "MIC OFF";
   if (live)
     info = "MIC ON  " + String(age / 1000) + " / 15s";
   image.drawString(info, 285, 14);

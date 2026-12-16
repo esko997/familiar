@@ -1,4 +1,5 @@
 #pragma once
+#include "motion.h"
 #include "ota.h"
 #include <Arduino.h>
 #include <M5Unified.h>
@@ -19,6 +20,7 @@ enum class Mode {
 const char *label(Mode state);
 class Companion {
   M5Canvas image{&M5.Display};
+  Motion motion;
   int ox = 0, oy = 0, flip = 1;
   void rect(int x, int y, int w, int h, uint32_t color);
   void bevel(int x, int y, int w, int h, int t, uint32_t color);
@@ -30,8 +32,12 @@ class Companion {
 
 public:
   bool begin();
+  void rest() { motion = Motion{}; }
+  void tilt(uint32_t now, float ax, float az, float gz) {
+    motion.step(now, ax, az, gz);
+  }
   void render(Mode mode, uint32_t age, const String &message, float level,
-              bool online, uint8_t index);
+              bool online, uint8_t index, bool canStop);
   void picker(uint8_t index, uint8_t volume, const char *name,
               const char *voice, const char *notice);
   void firmware(ota::Page page, const String &line);

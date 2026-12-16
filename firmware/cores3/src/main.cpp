@@ -5,6 +5,7 @@
 
 namespace {
 Companion face;
+audio::Clip playing, queued;
 Choice chosen, draft;
 uint8_t restoreVolume = 5;
 DoubleTap taps;
@@ -16,7 +17,7 @@ uint32_t previewStart = 0;
 const char *notice = "";
 void tap();
 Mode mode = Mode::Setup;
-String message;
+String message, queuedText;
 bool configured = false, busy = false, verified = false, pendingPress = false;
 uint32_t entered = 0, lastFrame = 0, pressAt = 0, lastWifi = 0;
 size_t samples = 0, checked = 0;
@@ -52,6 +53,8 @@ void submit(Job job, size_t bytes = 0) {
 void stopSpeaking(bool interrupted) {
   M5.Speaker.stop();
   M5.Speaker.end();
+  playing = queued = {};
+  queuedText = "";
   meter = 0;
   show(Mode::Happy, interrupted ? "Stopped" : "Another question?");
 }
@@ -61,6 +64,7 @@ void openPicker() {
   draft = chosen;
   restoreVolume = chosen.volume ? chosen.volume : 5;
   notice = "";
+  face.rest();
   menu = true;
   updatePage = ota::Page::Closed;
   entered = millis();
@@ -225,10 +229,22 @@ void previewResult(const Update &update) {
   notice = "Try again";
 }
 
+bool playSegment(audio::Clip segment) {
+  if (!segment.count || !M5.Speaker.playRaw(segment.pcm, segment.count,
+                                            segment.rate, false, 1, 0))
+    return false;
+  playing = segment;
+  entered = millis();
+  Serial.printf("PLAY %u %u\n", unsigned(segment.count),
+                unsigned(segment.rate));
+  return true;
+}
 void handleUpdates() {
   Update update;
   while (xQueueReceive(updates, &update, 0)) {
     busy = !update.done;
+    if (stopLatch.discard(update.done))
+      continue;
     if (update.page != ota::Page::Closed) {
       updateLine = update.message;
       updatePage = update.page;
@@ -244,18 +260,29 @@ void handleUpdates() {
       verified = true;
     if (update.mode == Mode::Error)
       verified = false;
+    if (mode == Mode::Speaking) {
+      // Playback still owns the first buffer. Stash the next clip, or
+      // finish the first normally if the second request failed.
+      if (update.mode == Mode::Speaking) {
+        queued = update.segment;
+        queuedText = update.message;
+      }
+      continue;
+    }
     if (update.mode == Mode::Speaking) {
-      if (!M5.Speaker.begin()) {
-        show(Mode::Answer, update.message);
-        continue;
-      }
-      M5.Speaker.setVolume(chosen.gain());
-      if (!M5.Speaker.playRaw(clip.pcm, clip.count, clip.rate, false, 1, 0)) {
+      bool started = M5.Speaker.begin();
+      if (started)
+        M5.Speaker.setVolume(chosen.gain());
+      if (!started || !playSegment(update.segment)) {
         M5.Speaker.end();
+        if (busy) {
+          stopLatch.stop(true, millis());
+          // Keep the full answer on screen if the first clip failed.
+          continue;
+        }
         show(Mode::Answer, update.message);
         continue;
       }
-      Serial.printf("PLAY %u %u\n", unsigned(clip.count), unsigned(clip.rate));
     }
     show(update.mode, update.message);
   }
@@ -321,14 +348,29 @@ void recordFrame() {
 }
 void playFrame() {
   uint32_t age = millis() - entered;
-  size_t offset = uint64_t(age) * clip.rate / 1000;
+  size_t offset = uint64_t(age) * playing.rate / 1000;
   if (!M5.Speaker.isPlaying() && age > 70) {
-    stopSpeaking(false);
+    if (queued.count) {
+      audio::Clip next = queued;
+      queued = {};
+      if (playSegment(next)) {
+        show(Mode::Speaking, queuedText);
+        queuedText = "";
+        return;
+      }
+    }
+    if (busy) {
+      M5.Speaker.end();
+      meter = 0;
+      playing = {};
+      show(Mode::Answer, message);
+    } else
+      stopSpeaking(false);
     return;
   }
-  if (offset < clip.count) {
-    int level = audio::level(clip.pcm + offset,
-                             std::min(size_t(650), clip.count - offset));
+  if (offset < playing.count) {
+    int level = audio::level(playing.pcm + offset,
+                             std::min(size_t(650), playing.count - offset));
     meter = std::min(1.f, sqrtf(level / 19500.f));
   }
 }
@@ -341,9 +383,20 @@ void reconnect() {
   } else
     submit(Job::Check);
 }
+bool canStop() {
+  return !menu && (mode == Mode::Speaking ||
+                   (busy && (mode == Mode::Transcribing ||
+                             mode == Mode::Thinking || mode == Mode::Answer)));
+}
 void tap() {
-  if (mode == Mode::Speaking) {
-    stopSpeaking(true);
+  if (canStop()) {
+    stopLatch.stop(busy, millis());
+    taps.clear();
+    pendingPress = false;
+    if (mode == Mode::Speaking)
+      stopSpeaking(true);
+    else
+      show(Mode::Happy, "Stopped");
     return;
   }
   if (busy)
@@ -365,6 +418,8 @@ void touch() {
     return;
   }
   if (detail.wasPressed()) {
+    if (stopLatch.swallow(millis()))
+      return;
     if ((ready() || mode == Mode::Error) && !busy) {
       pendingPress = true;
       pressAt = millis();
@@ -427,7 +482,7 @@ void command() {
         "speaker=%d touch=%d rtc=%d psram=%u heap=%u busy=%d "
         "lcd=%dx%d rotation=%u menu=%d selected=%u volume=%u "
         "current=%u level=%u preview=%d "
-        "ota=%d page=%u slot=%s pending=%d\n",
+        "ota=%d page=%u slot=%s pending=%d imu=%d\n",
         FAMILIAR_VERSION, int(M5.getBoard()), label(mode),
         int(WiFi.isConnected()), verified, int(M5.Mic.isEnabled()),
         int(M5.Speaker.isEnabled()), int(M5.Touch.isEnabled()),
@@ -436,7 +491,12 @@ void command() {
         unsigned(M5.Display.getRotation()), menu, chosen.index, chosen.volume,
         menu ? draft.index : chosen.index, menu ? draft.volume : chosen.volume,
         previewPlaying, ota::enabled(), unsigned(updatePage), ota::slot(),
-        ota::pending());
+        ota::pending(), M5.Imu.isEnabled());
+    return;
+  }
+  if (!strcmp(usb, "tap") && canStop()) {
+    tap();
+    Serial.println("OK");
     return;
   }
   if (mode == Mode::Listening || busy) {
@@ -519,7 +579,7 @@ void setup() {
   ota::startup();
   auto cfg = M5.config();
   cfg.serial_baudrate = 0;
-  cfg.internal_imu = false;
+  cfg.internal_imu = true;
   M5.begin(cfg);
   // The CoreS3 panel is already landscape at rotation zero. Its native
   // orientation must match the 320 x 240 canvas and touch coordinates.
@@ -596,8 +656,12 @@ void loop() {
     show(Mode::Doze, "Tap to wake");
   if (now - lastFrame >= (mode == Mode::Doze ? 110 : 60)) {
     lastFrame = now;
+    if (M5.Imu.isEnabled() && M5.Imu.update()) {
+      const auto &sample = M5.Imu.getImuData();
+      face.tilt(now, sample.accel.x, sample.accel.z, sample.gyro.z);
+    }
     face.render(mode, now - entered, message, meter,
-                verified && WiFi.isConnected(), chosen.index);
+                verified && WiFi.isConnected(), chosen.index, canStop());
     // Reaching the loop with a provisioned board and a drawn frame is a
     // local health check. A Wi-Fi or service outage must not cause rollback.
     if (ota::pending())

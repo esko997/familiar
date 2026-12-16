@@ -8,6 +8,7 @@
 Settings settings{};
 uint8_t *sound = nullptr;
 audio::Clip clip;
+StopLatch stopLatch;
 QueueHandle_t requests, updates;
 
 namespace {
@@ -35,6 +36,13 @@ template <size_t N> bool copyField(char (&dest)[N], const char *src) {
 class Transport final : public WiFiClientSecure {
 public:
   using WiFiClientSecure::connect;
+  uint8_t connected() override {
+    if (stopLatch.cancelled()) {
+      stop();
+      return 0;
+    }
+    return WiFiClientSecure::connected();
+  }
   int connect(const char *, uint16_t port, int32_t timeout) override {
     IPAddress ip;
     if (!ip.fromString(settings.address))
@@ -52,7 +60,7 @@ class Sink final : public Stream {
 public:
   Sink(uint8_t *dst, size_t cap) : out(dst), availableSpace(cap) {}
   size_t write(const uint8_t *p, size_t n) override {
-    if (n > availableSpace)
+    if (stopLatch.cancelled() || n > availableSpace)
       return 0;
     memcpy(out, p, n);
     out += n;
@@ -66,9 +74,11 @@ public:
   void flush() override {}
 };
 
-void sendUpdate(Mode mode, const char *message, bool done = false) {
+void sendUpdate(Mode mode, const char *message, bool done = false,
+                audio::Clip segment = {}) {
   Update e{};
   e.mode = mode;
+  e.segment = segment;
   e.done = done;
   strlcpy(e.message, message, sizeof e.message);
   xQueueSend(updates, &e, portMAX_DELAY);
@@ -84,9 +94,9 @@ void fail(const char *message) { sendUpdate(Mode::Error, message, true); }
 
 const char *failure;
 int call(const char *path, const uint8_t *body = nullptr, size_t len = 0,
-         bool wavIn = false, bool binaryOut = false) {
+         bool wavIn = false, uint8_t *binaryOut = nullptr) {
   failure = "Wi-Fi disconnected";
-  if (!WiFi.isConnected())
+  if (stopLatch.cancelled() || !WiFi.isConnected())
     return 0;
   Transport tls;
   tls.setHandshakeTimeout(10);
@@ -101,6 +111,8 @@ int call(const char *path, const uint8_t *body = nullptr, size_t len = 0,
   http.addHeader("Authorization", String("Bearer ") + settings.token);
   if (body)
     http.addHeader("Content-Type", wavIn ? "audio/wav" : "application/json");
+  if (stopLatch.cancelled())
+    return 0;
   const int status =
       body ? http.POST(const_cast<uint8_t *>(body), len) : http.GET();
   int got = 0;
@@ -109,7 +121,7 @@ int call(const char *path, const uint8_t *body = nullptr, size_t len = 0,
     size_t cap = binaryOut ? audio::capacity : jsonLimit;
     failure = "Reply too large";
     if (size > 0 && size_t(size) <= cap) {
-      Sink sink(binaryOut ? sound : jsonBuffer, cap);
+      Sink sink(binaryOut ? binaryOut : jsonBuffer, cap);
       got = http.writeToStream(&sink);
       if (got != size) {
         failure = "Incomplete response";
@@ -131,24 +143,25 @@ int call(const char *path, const uint8_t *body = nullptr, size_t len = 0,
     failure = "Service unavailable";
   Serial.printf("HTTP %s %d %d\n", path, status, got);
   http.end();
-  return got;
+  return stopLatch.cancelled() ? 0 : got;
 }
-int post(const char *path, JsonDocument &doc, bool speech = false) {
+int post(const char *path, JsonDocument &doc, uint8_t *speech = nullptr) {
   String payload;
   serializeJson(doc, payload);
   return call(path, (const uint8_t *)payload.c_str(), payload.length(), false,
               speech);
 }
 
-bool speak(const char *line, const Profile &profile) {
+bool speak(const char *line, const Profile &profile, uint8_t *buffer = sound,
+           audio::Clip &out = clip) {
   StaticJsonDocument<128> doc;
   doc["text"] = line;
   doc["voice"] = profile.id;
-  int got = post("/v1/audio/speech", doc, true);
+  int got = post("/v1/audio/speech", doc, buffer);
   if (!got)
     return false;
   failure = "Unsupported audio";
-  return audio::parse(sound, got, clip);
+  return audio::parse(buffer, got, out);
 }
 
 // Only speak the first short passage. The complete response remains in
@@ -190,7 +203,7 @@ void process(Request req) {
   }
   if (req.job == Job::FirmwareInstall) {
     // The voice task owns the PSRAM audio buffer until this job is done.
-    int got = call("/v1/firmware/cores3/image", nullptr, 0, false, true);
+    int got = call("/v1/firmware/cores3/image", nullptr, 0, false, sound);
     if (!got) {
       firmwareUpdate(ota::Page::Idle, failure);
       return;
@@ -281,13 +294,33 @@ void process(Request req) {
     copyField(conversation, doc["conversation_id"].as<const char *>());
   String answer = passage(doc["text"].as<const char *>());
   sendUpdate(Mode::Answer, answer.c_str());
-  if (!req.choice.volume || answer.isEmpty() ||
-      !speak(answer.c_str(), profile)) {
+  if (!req.choice.volume || answer.isEmpty() || stopLatch.cancelled()) {
     sendUpdate(Mode::Answer,
                answer.isEmpty() ? "No spoken reply" : answer.c_str(), true);
     return;
   }
-  sendUpdate(Mode::Speaking, answer.c_str(), true);
+  // The first WAV can play while the worker synthesizes the remainder.
+  // PSRAM for the second WAV is optional and never aliases active playback.
+  static uint8_t *tail = nullptr;
+  size_t cut = speechBreak(answer.c_str(), answer.length());
+  if (cut && !tail)
+    tail = static_cast<uint8_t *>(ps_malloc(audio::capacity));
+  if (!tail)
+    cut = 0;
+  String first = cut ? answer.substring(0, cut) : answer;
+  if (!speak(first.c_str(), profile)) {
+    sendUpdate(Mode::Answer, answer.c_str(), true);
+    return;
+  }
+  sendUpdate(Mode::Speaking, first.c_str(), !cut, clip);
+  if (cut) {
+    audio::Clip rest;
+    if (!stopLatch.cancelled() &&
+        speak(answer.c_str() + cut + 1, profile, tail, rest))
+      sendUpdate(Mode::Speaking, answer.c_str() + cut + 1, true, rest);
+    else
+      sendUpdate(Mode::Answer, answer.c_str(), true);
+  }
 }
 } // namespace
 

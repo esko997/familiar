@@ -9,8 +9,8 @@ void Companion::creature(uint8_t index, float t, Mode mode, float level) {
              happy = mode == Mode::Happy || mode == Mode::Answer;
   const float phase = t * (sleep ? 1.8f : happy ? 6.f : 2.6f);
   const int pulse = hear || talk ? lroundf(2 * level) : 0;
-  ox = 80;
-  oy = 54 +
+  ox = 80 + motion.horizontal();
+  oy = 54 + motion.vertical() +
        (sleep  ? 4
         : hear ? -2
                : 0) +
@@ -62,7 +62,9 @@ void Companion::creature(uint8_t index, float t, Mode mode, float level) {
 
       // The outer end of each leaf pivots about the head. Stagger the
       // movement so the two tips sway independently in the breeze.
-      int lift = sleep ? -6 : hear ? 2 + pulse : lroundf(2 * sinf(phase + s));
+      int lift = sleep  ? -6
+                 : hear ? 2 + pulse
+                        : lroundf(2 * sinf(phase + s)) + s * motion.sway();
       static const uint8_t radius[] = {4,  5,  6,  7,  8,  9,  10, 11,
                                        11, 11, 11, 11, 11, 11, 10, 10,
                                        9,  9,  8,  7,  6,  5,  4,  2};
@@ -117,7 +119,9 @@ void Companion::creature(uint8_t index, float t, Mode mode, float level) {
     // Scalloped wing membranes, folded down when resting.
     for (int s : {-1, 1}) {
       flip = s;
-      int flap = sleep ? 8 : lroundf((happy ? 5.f : 3.f) * sinf(t * 5)) - pulse;
+      int flap = sleep ? 8
+                       : lroundf((happy ? 5.f : 3.f) * sinf(t * 5)) - pulse +
+                             s * motion.sway() - motion.flap();
       int wing = hear || talk ? 12 : 15;
       for (int i = 0; i < 20; ++i) {
         int top = 13 - i / 2 + flap + (i > 16 ? (i - 16) * 2 : 0);
@@ -212,7 +216,9 @@ void Companion::creature(uint8_t index, float t, Mode mode, float level) {
       int flap = sleep   ? 2
                  : happy ? -8 + lroundf(3 * sinf(t * 10))
                          : lroundf(1.5f * sinf(phase)) - pulse;
-      int fan = happy ? 5 : hear ? 3 : 0;
+      int fan = happy ? 5 : hear ? 3 : motion.flap();
+      if (!sleep)
+        flap += s * motion.sway() - motion.flap();
       curved(13 + fan, 4 + flap, 13, 24, 6, ink);
       curved(15 + fan, 5 + flap, 9, 21, 4, midnight);
       curved(15 + fan, 6 + flap, 9, 14, 4, iris);
@@ -255,7 +261,10 @@ void Companion::creature(uint8_t index, float t, Mode mode, float level) {
   }
 
   // Keep the catchlights on the same side as the gaze moves.
-  const int gaze = think ? 2 : hear ? 0 : lroundf(sinf(1.4f * t));
+  const int gaze = think           ? 2
+                   : hear          ? 0
+                   : motion.gaze() ? motion.gaze()
+                                   : lroundf(sinf(1.4f * t));
   const int eyeY = (ember ? -3 : 1) - (think ? 2 : 0);
   const bool owl = !moss && !ember;
   const uint32_t glow = hear ? gold : ember ? 0xffcb58 : aqua;

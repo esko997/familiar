@@ -1,6 +1,7 @@
 #pragma once
 #include "audio.h"
 #include "companion.h"
+#include "interaction.h"
 #include "ota.h"
 #include "profiles.h"
 
@@ -19,10 +20,12 @@ struct Update {
   char message[641];
   bool done;
   ota::Page page;
+  audio::Clip segment;
 };
 extern Settings settings;
 extern uint8_t *sound;
 extern audio::Clip clip;
+extern StopLatch stopLatch;
 extern QueueHandle_t requests, updates;
 void serviceTask(void *);
 bool loadSettings();

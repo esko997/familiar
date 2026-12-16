@@ -7,7 +7,8 @@ talks to an OpenAI-compatible chat server. It supports Whisper, Kokoro and
 any device that can send HTTPS requests.
 
 The [CoreS3 companion](firmware/cores3/README.md) is a standalone Wi-Fi client.
-Hold the touchscreen to speak, release to ask and tap to interrupt playback.
+Hold the touchscreen to speak, release to ask and tap once to stop a pending
+response or interrupt playback. Tilt the board to see the companion react.
 Double-tap to [choose a companion](firmware/cores3/README.md#choose-a-companion),
 preview its voice, adjust the volume or install a
 [signed Wi-Fi update](firmware/cores3/README.md#firmware-updates).
@@ -155,6 +156,12 @@ within the past 24 hours. Availability depends on the engines. Familiar uses
 up to six distinct results and summarizes titles and snippets. It does not
 visit the linked pages. If search fails or finds nothing suitable, it tells
 you. The answer can still contain mistakes.
+
+Follow-ups stay in the same conversation. The answering model receives the
+latest sourced exchange’s titles, publishers and publication times within
+the recent history. It can interpret “the second story” without another
+lookup. To request a fresh search, name the topic in your question. Earlier
+messages and their sources stay out of the keyword selection step.
 
 For the evidence behind a briefing, run `familiar list`, then
 `familiar history CONVERSATION_UUID`. The `sources` array lists the results

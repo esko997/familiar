@@ -380,6 +380,23 @@ def check_search(base, folder):
             Stub.calls[-1]
         )
         assert "lookup space" not in str(Stub.plans[-1])
+        assert "Science Daily" not in str(Stub.plans[-1])
+        assert "Science Daily" in Stub.calls[-1][1]["content"]
+        assert "A rover landed" in Stub.calls[-1][1]["content"]
+        assert "science.example" not in str(Stub.calls[-1])
+        assert "Familiar has a web search tool" in Stub.calls[-1][0]["content"]
+        assert "No new lookup" in Stub.calls[-1][0]["content"]
+        for followup in ("I don't know.", "What about that second story?"):
+            request(
+                "/v1/turns",
+                {"text": followup, "conversation_id": reply["conversation_id"]},
+            )
+            assert "Science Daily" in Stub.calls[-1][1]["content"]
+            assert "Science Daily" not in str(Stub.plans[-1])
+            assert "No new lookup" in Stub.calls[-1][0]["content"]
+        assert len(Stub.queries) == 1
+        request("/v1/turns", {"text": "unrelated new conversation"})
+        assert "Science Daily" not in str(Stub.calls[-1])
         assert "sources" in request("/v1/turns", {"text": "search a reference"})
         assert (
             Stub.queries[-1]["categories"] == ["general"]

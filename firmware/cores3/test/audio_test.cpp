@@ -1,4 +1,6 @@
 #include "../src/audio.h"
+#include "../src/interaction.h"
+#include "../src/motion.h"
 #include "../src/ota.h"
 #include "../src/picker.h"
 #include "../src/profiles.h"
@@ -7,6 +9,45 @@
 #include <vector>
 
 int main(int argc, char **argv) {
+  StopLatch stop;
+  assert(!stop.cancelled() && !stop.swallow(999));
+  stop.stop(true, UINT32_MAX - 100);
+  assert(stop.cancelled() && stop.swallow(100));
+  assert(stop.discard(false) && stop.discard(false) && stop.cancelled());
+  assert(stop.discard(true) && !stop.cancelled() && !stop.discard(true));
+  assert(stop.swallow(532) && !stop.swallow(982));
+  stop.stop(false, 1000);
+  assert(!stop.cancelled() && stop.swallow(1010));
+  std::string intro =
+      "The moon takes just over twenty-seven days to move around Earth.";
+  std::string longAnswer =
+      intro + " The moon also rotates once during every orbit, which is why "
+              "the same side always faces our planet.";
+  assert(speechBreak(longAnswer.data(), longAnswer.size()) == intro.size());
+  assert(!speechBreak(intro.data(), intro.size()));
+  std::string uneven = intro + " " + longAnswer;
+  assert(speechBreak(uneven.data(), uneven.size()) == 2 * intro.size() + 1);
+  for (const char *part : {"U.S. weather", "Dr. Huang", "3.14", "café"}) {
+    std::string line =
+        std::string(80, 'a') + " " + part + std::string(100, 'b');
+    assert(!speechBreak(line.data(), line.size()));
+  }
+  Motion m;
+  for (uint32_t t = 0; t < 1200; t += 60)
+    m.step(t, 0.7f, 0.f, 0.f);
+  assert(m.horizontal() < -6 && m.gaze() < 0);
+  m.step(1200, 0, 0, 160);
+  assert(m.flap() == 4);
+  m.step(1230, NAN, 0, 0);
+  for (uint32_t t = 1300; t < 4000; t += 110)
+    m.step(t, 0, 0, 0);
+  assert(!m.horizontal() && !m.vertical() && !m.sway() && !m.flap());
+  for (uint32_t t = 4000; t < 10000; t += 60) {
+    float sign = (t / 300) % 2 ? 1.f : -1.f;
+    m.step(t, sign * 4, sign * 4, sign * 500);
+    assert(abs(m.horizontal()) <= 11 && abs(m.vertical()) <= 3 &&
+           abs(m.sway()) <= 3);
+  }
   Choice choice;
   assert(choice.index == 0 && choice.volume == 5 && choice.gain() == 104);
   choice.step(-1);

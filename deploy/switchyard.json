@@ -2,10 +2,10 @@
   "apiVersion": "switchyard/v1alpha3",
   "kind": "Application",
   "id": "familiar",
-  "revision": 6,
+  "revision": 7,
   "role": "template",
   "name": "Familiar",
-  "purpose": "Personal assistant with authenticated HTTPS conversations, optional SearXNG search, selectable local voices, a read-only CoreS3 update feed and stdio MCP clients. Supply the read-only release, a private initialized data directory including a TLS certificate and key and the expected binary SHA-256.",
+  "purpose": "Personal assistant with authenticated HTTPS conversations, optional SearXNG search with follow-up context, selectable local voices, a read-only CoreS3 update feed and stdio MCP clients. Supply the read-only release, a private initialized data directory including a TLS certificate and key and the expected binary SHA-256.",
   "parameters": [
     {"id":"release-sha","format":"text","description":"Expected SHA-256 of the release binary."},
     {"id":"llm-url","format":"text","description":"Chat API base including /v1."},
