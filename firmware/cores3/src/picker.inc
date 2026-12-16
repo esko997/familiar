@@ -1,0 +1,93 @@
+#include "picker.h"
+
+void Companion::picker(uint8_t index, uint8_t volume, const char *name,
+                       const char *voice, const char *notice) {
+  const float t = millis() * .001f;
+  scene(t, index);
+  face(t, Mode::Ready, 0.f, index);
+  ox = oy = 0;
+  flip = 1;
+
+  const uint32_t accents[] = {aqua, 0xb4f78a, gold, 0xd5b7ff};
+  const uint32_t accent = accents[index % 4];
+  const uint32_t panel = 0x1b2b4d, edge = 0x809ac6;
+  auto speaker = [&](int x, int y, uint32_t color) {
+    rect(x, y - 2, 3, 4, color);
+    for (int i = 0; i < 4; ++i)
+      rect(x + 3 + i, y - 2 - i, 1, 4 + 2 * i, color);
+  };
+
+  // Name and position in the character carousel.
+  rect(0, 0, 160, 16, ink);
+  image.setFont(&fonts::Font2);
+  image.setTextSize(1);
+  image.setTextDatum(middle_left);
+  image.setTextColor(rgb(accent));
+  for (int i = 0; i < 3; ++i) {
+    rect(5, 4 + i * 4, 9, 1, accent);
+    rect(i == 1 ? 10 : 6, 3 + i * 4, 3, 3, accent);
+  }
+  image.drawString("SETTINGS", 36, 16);
+  image.setTextDatum(middle_center);
+  image.setFont(&fonts::Font0);
+  image.setTextSize(2);
+  image.setTextColor(rgb(cream));
+  image.drawString(name, 160, 12);
+  for (int i = 0; i < 4; ++i)
+    rect(67 + 7 * i, 12, 5, 2, i == index ? accent : shade);
+  speaker(115, 8, volume ? gold : edge);
+  for (int i = 0; i < 10; ++i)
+    rect(126 + 3 * i, 5, 2, 6, i < volume ? gold : shade);
+
+  rect(0, 94, 160, 26, ink);
+  for (const auto &key : picker_ui::keys) {
+    const Pick action = key.action;
+    const bool arrow = action == Pick::Previous || action == Pick::Next;
+    const bool sound = action == Pick::Quieter || action == Pick::Louder;
+    const bool save = action == Pick::Save, preview = action == Pick::Preview;
+
+    // Convert to the scene's 2x grid, leaving clearance around the side keys.
+    const int inset = arrow || sound ? 3 : 1;
+    const int x = key.x / 2 + inset, y = key.y / 2 + 1;
+    const int w = key.w / 2 - 2 * inset, h = key.h / 2 - 2;
+    const int cx = x + w / 2, cy = y + h / 2;
+    bevel(x, y, w, h, 3, save || preview ? accent : edge);
+    if (!save)
+      bevel(x + 1, y + 1, w - 2, h - 2, 2, panel);
+    rect(x + 3, y + h - 2, w - 6, 1, save ? shade : ink);
+
+    if (arrow) {
+      const int direction = action == Pick::Next ? 1 : -1;
+      for (int i = -6; i <= 6; ++i)
+        rect(cx - 2 + direction * (3 - abs(i)), cy + i, 4, 1, accent);
+    } else if (sound) {
+      const bool plus = action == Pick::Louder;
+      const uint32_t color = (plus ? volume == 10 : volume == 0) ? edge : gold;
+      speaker(cx - 10, cy, color);
+      rect(cx + 1, cy - 1, 8, 2, color);
+      if (plus)
+        rect(cx + 4, cy - 4, 2, 8, color);
+    } else {
+      image.setFont(&fonts::Font0);
+      image.setTextSize(2);
+      image.setTextColor(rgb(save ? ink : cream));
+      if (preview) {
+        for (int i = 0; i < 5; ++i)
+          rect(cx - 25 + i, cy - 9 + i, 1, 10 - i * 2, accent);
+        image.drawString("Preview", 2 * cx + 10, 2 * cy - 8);
+        char subtitle[20];
+        snprintf(subtitle, sizeof subtitle, "Voice  %s", voice);
+        const char *detail = notice && *notice ? notice : subtitle;
+        image.setFont(&fonts::Font2);
+        image.setTextSize(1);
+        if (image.textWidth(detail) > 2 * w - 10)
+          image.setFont(&fonts::Font0);
+        image.setTextColor(rgb(accent));
+        image.drawString(detail, 2 * cx, 2 * cy + 9);
+      } else {
+        image.drawString(save ? "Save" : "Cancel", 2 * cx, 2 * cy);
+      }
+    }
+  }
+  image.pushSprite(0, 0);
+}
