@@ -2,10 +2,10 @@
   "apiVersion": "switchyard/v1alpha3",
   "kind": "Application",
   "id": "familiar",
-  "revision": 3,
+  "revision": 4,
   "role": "template",
   "name": "Familiar",
-  "purpose": "Personal assistant with authenticated HTTPS conversations, local speech and stdio MCP clients. Supply the read-only release, a private initialized data directory including a TLS certificate and key and the expected binary SHA-256.",
+  "purpose": "Personal assistant with authenticated HTTPS conversations, selectable local voices and stdio MCP clients. Supply the read-only release, a private initialized data directory including a TLS certificate and key and the expected binary SHA-256.",
   "parameters": [
     {"id":"release-sha","format":"text","description":"Expected SHA-256 of the release binary."},
     {"id":"llm-url","format":"text","description":"Chat API base including /v1."},

@@ -1,14 +1,16 @@
 #pragma once
 #include "audio.h"
 #include "companion.h"
+#include "profiles.h"
 
 struct Settings {
   char ssid[33], pass[65], address[16], name[128], token[257], cert[2048];
   uint16_t port;
 };
-enum class Job { Check, Voice, Demo };
+enum class Job { Check, Voice, Demo, Preview };
 struct Request {
   Job job;
+  Choice choice;
   size_t bytes;
 };
 struct Update {

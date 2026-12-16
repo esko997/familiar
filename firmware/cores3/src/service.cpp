@@ -131,9 +131,10 @@ int post(const char *path, JsonDocument &doc, bool speech = false) {
               speech);
 }
 
-bool speak(const char *line) {
+bool speak(const char *line, const Profile &profile) {
   StaticJsonDocument<128> doc;
   doc["text"] = line;
+  doc["voice"] = profile.id;
   int got = post("/v1/audio/speech", doc, true);
   if (!got)
     return false;
@@ -182,9 +183,18 @@ void process(Request req) {
     sendUpdate(Mode::Ready, "Hold to talk", true);
     return;
   }
+  const auto &profile = profiles[req.choice.index];
+  if (req.job == Job::Preview) {
+    if (speak(profile.preview, profile))
+      sendUpdate(Mode::Speaking, profile.preview, true);
+    else
+      fail("Try again");
+    return;
+  }
   const char *prompt = nullptr;
   if (req.job == Job::Demo) {
-    if (!speak("What color is the daytime sky? Answer with one word.")) {
+    if (!speak("What color is the daytime sky? Answer with one word.",
+               profile)) {
       fail(failure);
       return;
     }
@@ -227,7 +237,8 @@ void process(Request req) {
     copyField(conversation, doc["conversation_id"].as<const char *>());
   String answer = passage(doc["text"].as<const char *>());
   sendUpdate(Mode::Answer, answer.c_str());
-  if (answer.isEmpty() || !speak(answer.c_str())) {
+  if (!req.choice.volume || answer.isEmpty() ||
+      !speak(answer.c_str(), profile)) {
     sendUpdate(Mode::Answer,
                answer.isEmpty() ? "No spoken reply" : answer.c_str(), true);
     return;

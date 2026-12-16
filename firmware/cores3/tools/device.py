@@ -86,8 +86,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", required=True, help="Stable USB device path")
     actions = parser.add_subparsers(dest="action", required=True)
-    for name in ("info", "tap", "doze", "demo"):
+    for name in ("info", "tap", "doze", "demo", "settings"):
         actions.add_parser(name)
+    pick = actions.add_parser(
+        "pick", help="Tap a settings control using screen coordinates"
+    )
+    pick.add_argument("x", type=int)
+    pick.add_argument("y", type=int)
     screen = actions.add_parser("screen")
     screen.add_argument("file", type=Path)
     setup = actions.add_parser("setup")
@@ -106,6 +111,9 @@ def main():
         info = identify(port)
         if args.action == "info":
             print(info)
+        elif args.action == "pick":
+            port.write(f"pick {args.x} {args.y}\n".encode())
+            print(receive(port, b"OK"))
         elif args.action == "screen":
             capture(port, args.file)
         elif args.action == "setup":

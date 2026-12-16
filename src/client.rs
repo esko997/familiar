@@ -74,12 +74,16 @@ impl Client {
             .json()
             .await?)
     }
-    pub async fn speak(&self, text: &str, path: PathBuf) -> Result<()> {
+    pub async fn speak(&self, text: &str, path: PathBuf, voice: Option<&str>) -> Result<()> {
+        let mut input = json!({"text":text});
+        if let Some(voice) = voice {
+            input["voice"] = json!(voice);
+        }
         let bytes = self
             .send(
                 self.http
                     .post(format!("{}/v1/audio/speech", self.base))
-                    .json(&json!({"text":text})),
+                    .json(&input),
             )
             .await?
             .bytes()

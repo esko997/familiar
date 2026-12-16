@@ -6,8 +6,15 @@ constexpr uint32_t ink = 0x0b1431, shade = 0x344366, cream = 0xffefd0,
                    aqua = 0x75ffe0, mint = 0x3ed7d0, orange = 0xff9154,
                    gold = 0xffcc82, violet = 0xb2a0fa;
 uint16_t rgb(uint32_t c) { return M5.Display.color565(c >> 16, c >> 8, c); }
-const uint32_t sky[] = {0x152345, 0x19284f, 0x1d3059, 0x243966, 0x304475,
-                        0x3e5283, 0x5a5890, 0x8b689a, 0xd48a99};
+const uint32_t skies[][9] = {{0x152345, 0x19284f, 0x1d3059, 0x243966, 0x304475,
+                              0x3e5283, 0x5a5890, 0x8b689a, 0xd48a99},
+                             {0x10263a, 0x123547, 0x164552, 0x165956, 0x29705b,
+                              0x3e8762, 0x77a66b, 0xa9c674, 0xf7d780},
+                             {0x251b42, 0x38204b, 0x50214b, 0x6b2547, 0x852e46,
+                              0xa33b45, 0xca5147, 0xe9754a, 0xffb155},
+                             {0x17143a, 0x22174c, 0x2a1e5b, 0x382561, 0x483974,
+                              0x574b90, 0x725997, 0x9974a7, 0xcca2bf}};
+
 } // namespace
 const char *label(Mode mode) {
   static const char *names[] = {
@@ -41,7 +48,8 @@ void Companion::sparkle(int x, int y, int s, uint32_t color) {
   rect(x - s, y, 2 * s + 1, 1, color);
   rect(x, y - s, 1, 2 * s + 1, color);
 }
-void Companion::scene(float t) {
+void Companion::scene(float t, uint8_t index) {
+  const auto &sky = skies[index];
   ox = oy = 0;
   flip = 1;
   rect(0, 0, 160, 120, 0x111c38);
@@ -55,8 +63,10 @@ void Companion::scene(float t) {
       rect(x, y, 1, 1, i % 3 == 0 ? 0xa5d8ef : 0x677eae);
   }
   bevel(16, 23, 11, 11, 4, 0xffe7b9);
-  bevel(19, 21, 10, 10, 4, sky[1]);
-  rect(25, 25, 3, 4, sky[1]);
+  if (index != 3) {
+    bevel(19, 21, 10, 10, 4, sky[1]);
+    rect(25, 25, 3, 4, sky[1]);
+  }
   for (int i = 0; i < 2; i++)
     for (int x = 0; x < 160; x++) {
       int y = lroundf(79 + 9 * i + 5 * sinf(x * .092f + i * 9) +
@@ -69,7 +79,14 @@ void Companion::scene(float t) {
     }
   rect(0, 98, 160, 1, 0x5a7091);
 }
-void Companion::face(float t, Mode mode, float level) {
+#include "creatures.inc"
+#include "picker.inc"
+
+void Companion::face(float t, Mode mode, float level, uint8_t index) {
+  if (index) {
+    creature(index, t, mode, level);
+    return;
+  }
   const bool sleep = mode == Mode::Doze, hear = mode == Mode::Listening,
              talk = mode == Mode::Speaking,
              think = mode == Mode::Thinking || mode == Mode::Linking ||
@@ -223,10 +240,10 @@ void Companion::caption(const String &text, uint32_t age) {
   }
 }
 void Companion::render(Mode mode, uint32_t age, const String &text, float level,
-                       bool online) {
+                       bool online, uint8_t index) {
   float t = millis() * .001f;
-  scene(t);
-  face(t, mode, level);
+  scene(t, index);
+  face(t, mode, level, index);
   const bool live = mode == Mode::Listening;
   const uint32_t color = live                  ? gold
                          : mode == Mode::Doze  ? violet

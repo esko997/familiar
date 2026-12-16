@@ -49,14 +49,14 @@ address. For HTTPS, generate the pair above in `$PWD/data` and add
 to the Podman run options.
 
 ```sh
-podman build -t localhost/familiar:0.1.1 .
+podman build -t localhost/familiar:0.2.0 .
 target/release/familiar init --token-file "$PWD/data/familiar.token"
 podman run --rm --cap-drop all --security-opt no-new-privileges \
   -p 127.0.0.1:8787:8787 -v "$PWD/data:/data:Z" \
   -e FAMILIAR_LLM_URL="$LLM_URL" \
   -e FAMILIAR_STT_URL=http://host.containers.internal:8881/v1 \
   -e FAMILIAR_TTS_URL=http://host.containers.internal:8880/v1 \
-  localhost/familiar:0.1.1
+  localhost/familiar:0.2.0
 ```
 
 ## Switchyard
@@ -69,9 +69,10 @@ runs as root in a rootless user namespace, maps to the operator account and
 drops all Linux capabilities.
 
 The template ID is `familiar`. Each deployed instance needs a different ID.
-Revision 3 requires HTTPS. The endpoint ID remains `http` for placement
-compatibility. Its URL scheme is `https`. Provider settings can be refreshed
-without editing managed Quadlet or Pod files.
+Revision 4 keeps HTTPS and supports per-request voice selection with Familiar
+0.2.0. The endpoint ID remains `http` for placement compatibility. Its URL
+scheme is `https`. Provider settings can be refreshed without editing managed
+Quadlet or Pod files.
 
 ### New placement
 
@@ -89,13 +90,13 @@ without editing managed Quadlet or Pod files.
    that data directory as described above.
 3. Check the SHA-256 against the actual copied file. Use absolute host paths
    for RELEASE_DIR and DATA_DIR. Use an unclaimed port and a specific private
-   address. The CLI below assumes a fresh placement with template revision 3
+   address. The CLI below assumes a fresh placement with template revision 4
    available and both speech providers on the target machine.
 
 ```sh
 switchyard spec validate - < deploy/switchyard.json
-switchyard template show familiar@3
-switchyard deploy plan --template familiar@3 --instance "$INSTANCE" \
+switchyard template show familiar@4
+switchyard deploy plan --template familiar@4 --instance "$INSTANCE" \
   --host "$HOST" --address http="$ADDRESS" --port http="$PORT" \
   --dataset release="$RELEASE_DIR" --dataset data="$DATA_DIR" \
   --param release-sha="$SHA" --param llm-url="$LLM_URL" \

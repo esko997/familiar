@@ -22,13 +22,16 @@ class Companion {
   void rect(int x, int y, int w, int h, uint32_t color);
   void bevel(int x, int y, int w, int h, int t, uint32_t color);
   void sparkle(int x, int y, int size, uint32_t color);
-  void scene(float t);
-  void face(float t, Mode mode, float level);
+  void scene(float t, uint8_t index);
+  void creature(uint8_t index, float t, Mode mode, float level);
+  void face(float t, Mode mode, float level, uint8_t index);
   void caption(const String &text, uint32_t age);
 
 public:
   bool begin();
   void render(Mode mode, uint32_t age, const String &message, float level,
-              bool online);
+              bool online, uint8_t index);
+  void picker(uint8_t index, uint8_t volume, const char *name,
+              const char *voice, const char *notice);
   void screenshot();
 };

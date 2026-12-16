@@ -96,7 +96,7 @@ async fn auth(State(secret): State<Arc<String>>, request: Request, next: Next) -
 async fn status(State(app): State<Shared>) -> Json<Value> {
     let c = &app.upstream.config;
     Json(
-        json!({"name":"Familiar","version":env!("CARGO_PKG_VERSION"),"model":c.model,
+        json!({"name":"Familiar","voice_choices":crate::upstream::VOICES,"version":env!("CARGO_PKG_VERSION"),"model":c.model,
         "transcription_configured":c.stt.is_some(),"speech_configured":c.tts.is_some()}),
     )
 }
@@ -143,10 +143,14 @@ async fn ask(State(app): State<Shared>, Json(input): Json<Ask>) -> Result<Json<T
 #[serde(deny_unknown_fields)]
 struct Speech {
     text: String,
+    voice: Option<String>,
 }
 async fn speak(State(app): State<Shared>, Json(input): Json<Speech>) -> Result<Response> {
     let _permit = app.speech.try_acquire().map_err(|_| Failure::Busy)?;
-    let wav = app.upstream.synthesize(&input.text).await?;
+    let wav = app
+        .upstream
+        .synthesize(&input.text, input.voice.as_deref())
+        .await?;
     Ok(([(header::CONTENT_TYPE, "audio/wav")], wav).into_response())
 }
 async fn transcribe(State(app): State<Shared>, audio: Bytes) -> Result<Json<Value>> {

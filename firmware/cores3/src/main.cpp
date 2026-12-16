@@ -1,9 +1,17 @@
+#include "picker.h"
 #include "service.h"
 #include <Preferences.h>
 #include <WiFi.h>
 
 namespace {
 Companion face;
+Choice chosen, draft;
+DoubleTap taps;
+bool menu = false, previewPlaying = false, previewPending = false,
+     discardPreview = false;
+uint32_t previewStart = 0;
+const char *notice = "";
+void tap();
 Mode mode = Mode::Setup;
 String message;
 bool configured = false, busy = false, verified = false, pendingPress = false;
@@ -15,7 +23,8 @@ char usb[4096];
 size_t received = 0;
 uint32_t lastByte = 0;
 bool ready() {
-  return mode == Mode::Ready || mode == Mode::Happy || mode == Mode::Doze;
+  return mode == Mode::Ready || mode == Mode::Happy || mode == Mode::Doze ||
+         (mode == Mode::Answer && !busy);
 }
 
 void show(Mode next, const String &line) {
@@ -28,7 +37,7 @@ void show(Mode next, const String &line) {
   Serial.printf("STATE %s\n", label(mode));
 }
 void submit(Job job, size_t bytes = 0) {
-  Request request{job, bytes};
+  Request request{job, chosen, bytes};
   if (busy || !xQueueSend(requests, &request, 0))
     return;
   busy = true;
@@ -43,10 +52,124 @@ void stopSpeaking(bool interrupted) {
   meter = 0;
   show(Mode::Happy, interrupted ? "Stopped" : "Another question?");
 }
+void openPicker() {
+  taps.clear();
+  pendingPress = false;
+  draft = chosen;
+  notice = "";
+  menu = true;
+  entered = millis();
+  M5.Display.setBrightness(140);
+}
+void shortTap() {
+  if ((ready() || mode == Mode::Error) && !busy && taps.release(millis()))
+    openPicker();
+  else if (mode != Mode::Error)
+    tap();
+}
+void stopPreview() {
+  if (previewPlaying) {
+    M5.Speaker.stop();
+    M5.Speaker.end();
+  }
+  previewPlaying = false;
+  if (previewPending)
+    discardPreview = true;
+  notice = "";
+}
+void pick(Pick action) {
+  if (!menu || action == Pick::None)
+    return;
+  entered = millis();
+  const bool stopping = previewPlaying || previewPending;
+  stopPreview();
+  switch (action) {
+  case Pick::Previous:
+    draft.step(-1);
+    break;
+  case Pick::Next:
+    draft.step(1);
+    break;
+  case Pick::Quieter:
+    if (draft.volume)
+      --draft.volume;
+    break;
+  case Pick::Louder:
+    if (draft.volume < 10)
+      ++draft.volume;
+    break;
+  case Pick::Preview: {
+    if (stopping)
+      break;
+    if (!draft.volume) {
+      notice = "Muted";
+      break;
+    }
+    if (!WiFi.isConnected()) {
+      notice = "Offline";
+      break;
+    }
+    Request request{Job::Preview, draft, 0};
+    if (xQueueSend(requests, &request, 0)) {
+      busy = previewPending = true;
+      discardPreview = false;
+      notice = "Loading...";
+    }
+    break;
+  }
+  case Pick::Save: {
+    Preferences prefs;
+    if (draft.packed() != chosen.packed() &&
+        (!prefs.begin("familiar", false) ||
+         prefs.putUShort("choice", draft.packed()) != sizeof(uint16_t))) {
+      notice = "Save failed";
+      return;
+    }
+    chosen = draft;
+    // Preferences closes its handle when the block exits.
+    menu = false;
+    if (verified)
+      show(Mode::Happy, String(profiles[chosen.index].name) + " selected");
+    else
+      show(Mode::Linking, "Checking Familiar");
+    break;
+  }
+  case Pick::Cancel:
+    menu = false;
+    if (verified)
+      show(Mode::Ready, "Hold to talk");
+    else
+      show(Mode::Linking, "Checking Familiar");
+    break;
+  case Pick::None:
+    break;
+  }
+}
+void previewResult(const Update &update) {
+  previewPending = false;
+  if (discardPreview || !menu)
+    return;
+  if (update.mode == Mode::Speaking && M5.Speaker.begin()) {
+    M5.Speaker.setVolume(draft.gain());
+    if (M5.Speaker.playRaw(clip.pcm, clip.count, clip.rate, false, 1, 0)) {
+      previewPlaying = true;
+      previewStart = millis();
+      notice = "Tap to stop";
+      return;
+    }
+    M5.Speaker.end();
+  }
+  notice = "Try again";
+}
+
 void handleUpdates() {
   Update update;
   while (xQueueReceive(updates, &update, 0)) {
     busy = !update.done;
+    if (previewPending) {
+      previewResult(update);
+      continue;
+    }
     if (update.mode == Mode::Ready)
       verified = true;
     if (update.mode == Mode::Error)
@@ -56,7 +179,7 @@ void handleUpdates() {
         show(Mode::Answer, update.message);
         continue;
       }
-      M5.Speaker.setVolume(104);
+      M5.Speaker.setVolume(chosen.gain());
       if (!M5.Speaker.playRaw(clip.pcm, clip.count, clip.rate, false, 1, 0)) {
         M5.Speaker.end();
         show(Mode::Answer, update.message);
@@ -166,8 +289,13 @@ void tap() {
 }
 void touch() {
   auto detail = M5.Touch.getDetail();
+  if (menu) {
+    if (detail.wasPressed())
+      pick(pickAt(detail.x, detail.y));
+    return;
+  }
   if (detail.wasPressed()) {
-    if (ready() && !busy) {
+    if ((ready() || mode == Mode::Error) && !busy) {
       pendingPress = true;
       pressAt = millis();
     } else
@@ -176,11 +304,14 @@ void touch() {
   if (pendingPress) {
     if (!detail.isPressed()) {
       pendingPress = false;
-      tap();
-    } else if (millis() - pressAt >= 160) {
+      shortTap();
+    } else if (millis() - pressAt >= 200) {
       pendingPress = false;
+      taps.clear();
       if (ready() && !busy)
         startListening();
+      else if (mode == Mode::Error)
+        tap();
     }
   }
   if (mode == Mode::Listening) {
@@ -192,8 +323,17 @@ void touch() {
 }
 
 void connection() {
-  if (!configured || busy || mode == Mode::Speaking || mode == Mode::Listening)
+  if (menu || !configured || busy || mode == Mode::Speaking ||
+      mode == Mode::Listening)
     return;
+  if (mode == Mode::Error && taps.pending()) {
+    // Leave the double-tap window open before starting a retry.
+    if (!pendingPress && !taps.waiting(millis())) {
+      taps.clear();
+      reconnect();
+    }
+    return;
+  }
   if (!WiFi.isConnected()) {
     verified = false;
     if (mode != Mode::Linking && mode != Mode::Error)
@@ -214,13 +354,17 @@ void command() {
   if (!strcmp(usb, "info")) {
     Serial.printf("FAMILIAR %s board=%d state=%s wifi=%d verified=%d mic=%d "
                   "speaker=%d touch=%d rtc=%d psram=%u heap=%u busy=%d "
-                  "lcd=%dx%d rotation=%u\n",
+                  "lcd=%dx%d rotation=%u menu=%d selected=%u volume=%u "
+                  "current=%u level=%u preview=%d\n",
                   FAMILIAR_VERSION, int(M5.getBoard()), label(mode),
                   int(WiFi.isConnected()), verified, int(M5.Mic.isEnabled()),
                   int(M5.Speaker.isEnabled()), int(M5.Touch.isEnabled()),
                   int(M5.Rtc.isEnabled()), ESP.getPsramSize(),
                   ESP.getFreeHeap(), busy, M5.Display.width(),
-                  M5.Display.height(), unsigned(M5.Display.getRotation()));
+                  M5.Display.height(), unsigned(M5.Display.getRotation()), menu,
+                  chosen.index, chosen.volume,
+                  menu ? draft.index : chosen.index,
+                  menu ? draft.volume : chosen.volume, previewPlaying);
     return;
   }
   if (mode == Mode::Listening || busy) {
@@ -229,6 +373,22 @@ void command() {
   }
   if (!strcmp(usb, "screen")) {
     face.screenshot();
+    return;
+  }
+  if (menu) {
+    int x, y;
+    if (sscanf(usb, "pick %d %d", &x, &y) == 2 && pickAt(x, y) != Pick::None) {
+      pick(pickAt(x, y));
+      Serial.println("OK");
+    } else
+      Serial.println("REJECTED");
+    return;
+  }
+  if (!strcmp(usb, "settings") && ready()) {
+    taps.clear();
+    shortTap();
+    shortTap();
+    Serial.println("OK");
     return;
   }
   if (!strcmp(usb, "tap")) {
@@ -309,6 +469,11 @@ void setup() {
       delay(1000);
     }
   }
+  Preferences prefs;
+  if (prefs.begin("familiar", true)) {
+    chosen = Choice::unpack(prefs.getUShort("choice", chosen.packed()));
+    prefs.end();
+  }
   configured = loadSettings();
   if (!configured) {
     show(Mode::Setup, "Set up over USB");
@@ -332,6 +497,20 @@ void loop() {
   connection();
   serialInput();
   uint32_t now = millis();
+  if (menu) {
+    if (previewPlaying && now - previewStart > 70 && !M5.Speaker.isPlaying())
+      stopPreview();
+    if (now - entered > 60000 && !busy)
+      pick(Pick::Cancel);
+    else if (now - lastFrame >= 65) {
+      lastFrame = now;
+      auto &profile = profiles[draft.index];
+      face.picker(draft.index, draft.volume, profile.name, profile.voice,
+                  notice);
+    }
+    delay(2);
+    return;
+  }
   if ((mode == Mode::Happy && now - entered > 3500) ||
       (mode == Mode::Answer && !busy && now - entered > 18000))
     show(Mode::Ready, "Hold to talk");
@@ -340,7 +519,7 @@ void loop() {
   if (now - lastFrame >= (mode == Mode::Doze ? 110 : 60)) {
     lastFrame = now;
     face.render(mode, now - entered, message, meter,
-                verified && WiFi.isConnected());
+                verified && WiFi.isConnected(), chosen.index);
   }
   delay(2);
 }

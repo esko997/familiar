@@ -1,9 +1,40 @@
 #include "../src/audio.h"
+#include "../src/picker.h"
+#include "../src/profiles.h"
 #include <cassert>
 #include <fstream>
 #include <vector>
 
 int main(int argc, char **argv) {
+  Choice choice;
+  assert(choice.index == 0 && choice.volume == 5 && choice.gain() == 104);
+  choice.step(-1);
+  assert(choice.index == profileCount - 1);
+  choice.step(1);
+  assert(choice.index == 0);
+  for (uint8_t i = 0; i < profileCount; ++i)
+    for (uint8_t v = 0; v <= 10; ++v) {
+      choice.index = i;
+      choice.volume = v;
+      assert(Choice::unpack(choice.packed()).packed() == choice.packed());
+      assert(bool(choice.gain()) == bool(v));
+    }
+  assert(Choice::unpack(0xffff).packed() == Choice().packed());
+  assert(Choice::unpack(profileCount).packed() == Choice().packed());
+  assert(Choice::unpack(11 << 8).packed() == Choice().packed());
+  DoubleTap taps;
+  assert(!taps.release(0) && taps.waiting(380) && taps.release(380));
+  assert(!taps.pending() && !taps.release(400) && !taps.release(781));
+  taps.clear();
+  assert(!taps.release(790));
+  assert(!taps.release(UINT32_MAX - 99) && taps.release(280));
+  for (const auto &key : picker_ui::keys) {
+    assert(pickAt(key.x, key.y) == key.action);
+    assert(pickAt(key.x + key.w - 1, key.y + key.h - 1) == key.action);
+    assert(pickAt(key.x + key.w, key.y) != key.action);
+    assert(pickAt(key.x, key.y + key.h) != key.action);
+  }
+  assert(pickAt(160, 110) == Pick::None && pickAt(-1, 215) == Pick::None);
   using namespace audio;
   Clip out;
   uint8_t bytes[96] = {};

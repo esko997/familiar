@@ -8,10 +8,11 @@ any device that can send HTTPS requests.
 
 The [CoreS3 companion](firmware/cores3/README.md) is a standalone Wi-Fi client.
 Hold the touchscreen to speak, release to ask and tap to interrupt playback.
-An animated character shows when the microphone is active.
+Double-tap to [choose a companion](firmware/cores3/README.md#choose-a-companion),
+preview its voice and adjust the volume.
 
 [![Ready, hold to talk](firmware/cores3/docs/ready.png)](firmware/cores3/README.md)
-[![Dozing, tap to wake](firmware/cores3/docs/dozing.png)](firmware/cores3/README.md)
+[![Moss in Settings](firmware/cores3/docs/moss.png)](firmware/cores3/README.md#choose-a-companion)
 
 ## Use the installed client
 
@@ -21,9 +22,15 @@ familiar ask 'What notes are in C major seven?'
 familiar ask -c CONVERSATION_UUID 'Transpose that chord up one whole step.'
 familiar list
 familiar history CONVERSATION_UUID
-familiar speak 'Ready when you are.' -o greeting.wav
+familiar speak 'Ready when you are.' --voice bf_emma -o greeting.wav
 familiar transcribe greeting.wav
 ```
+
+The optional `--voice` applies to one WAV. Run `familiar status` to see
+`voice_choices`. For Kokoro, the four presets are Orbit (`af_heart`),
+Moss (`bf_emma`), Ember (`am_puck`) and Vesper (`bm_fable`). Omit the flag
+to use the configured server default. The speech provider must support the
+chosen voice.
 
 The Linux client reads `FAMILIAR_URL` and `FAMILIAR_TOKEN_FILE`. For a
 [self-signed server](deploy/README.md#self-signed-https), copy its public
@@ -141,7 +148,7 @@ before commit, a retry can repeat inference.
 | GET /v1/conversations/{id} | Recent exchanges, earliest first |
 | POST /v1/turns | JSON, maximum 8192 bytes of user text |
 | POST /v1/audio/transcriptions | Raw WAV body up to 4 MiB, returns JSON with text |
-| POST /v1/audio/speech | JSON with text up to 2048 bytes, returns WAV |
+| POST /v1/audio/speech | JSON with `text` up to 2048 bytes and optional `voice` from `voice_choices`, returns WAV |
 
 The server accepts one chat request and one speech operation concurrently.
 Busy requests return 429. Missing conversations return 404. Unconfigured

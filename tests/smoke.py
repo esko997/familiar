@@ -52,6 +52,7 @@ def request(path, data=None, *, code=200, token=True):
 
 class Stub(http.server.BaseHTTPRequestHandler):
     calls: ClassVar[list] = []
+    voices: ClassVar[list] = []
 
     def log_message(self, *args):
         pass
@@ -60,6 +61,7 @@ class Stub(http.server.BaseHTTPRequestHandler):
         assert "Authorization" not in self.headers
         data = self.rfile.read(int(self.headers["Content-Length"]))
         if self.path == "/v1/audio/speech":
+            self.voices.append(json.loads(data)["voice"])
             assert json.loads(data)["response_format"] == "wav"
             buf = io.BytesIO()
             with wave.open(buf, "wb") as w:
@@ -278,6 +280,7 @@ def check_tls():
 def check(folder, base, *, tls):
     folder.mkdir()
     Stub.calls.clear()
+    Stub.voices.clear()
     token = folder / "familiar.token"
     ENV["FAMILIAR_TOKEN_FILE"] = str(token)
     cli("init")
@@ -323,7 +326,15 @@ def check(folder, base, *, tls):
         assert "private" not in str(error)
         history = request("/v1/conversations/" + cid)
         assert len(history["turns"]) == 2 and "PRIVATE" not in str(history)
+        voices = ["af_heart", "bf_emma", "am_puck", "bm_fable"]
+        assert request("/v1/status")["voice_choices"] == voices
+        for voice in voices:
+            data = {"text": "Hi", "voice": voice}
+            assert request("/v1/audio/speech", data).startswith(b"RIFF")
+        request("/v1/audio/speech", {"text": "Hi", "voice": "invalid"}, code=400)
+        cli("speak", "Hi", "--voice", "am_puck", "-o", folder / "puck.wav")
         cli("speak", "Hi", "-o", folder / "out.wav")
+        assert Stub.voices == [*voices, "am_puck", "af_heart"]
         assert json.loads(cli("transcribe", folder / "out.wav")) == {
             "text": "mock voice"
         }

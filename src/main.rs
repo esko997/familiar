@@ -68,6 +68,9 @@ enum Action {
         text: String,
         #[arg(short, long)]
         output: PathBuf,
+        /// Override the service default for this WAV only.
+        #[arg(long)]
+        voice: Option<String>,
     },
     /// Serve MCP over stdio using the same authenticated API.
     Mcp,
@@ -205,7 +208,11 @@ async fn main() -> Result<()> {
         History { id } => client.history(&id).await?,
         Status => client.get("/v1/status").await?,
         Transcribe { wav } => client.transcribe(wav).await?,
-        Speak { text, output } => return client.speak(&text, output).await,
+        Speak {
+            text,
+            output,
+            voice,
+        } => return client.speak(&text, output, voice.as_deref()).await,
         Mcp => return mcp::serve(client).await,
         _ => unreachable!(),
     };

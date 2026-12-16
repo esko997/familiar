@@ -8,6 +8,8 @@ use reqwest::{
 };
 use serde_json::{Value, json};
 
+pub const VOICES: [&str; 4] = ["af_heart", "bf_emma", "am_puck", "bm_fable"];
+
 pub struct Providers {
     pub config: Serve,
     pub client: Client,
@@ -84,12 +86,15 @@ impl Providers {
         Ok(json!({"text":text}))
     }
 
-    pub async fn synthesize(&self, text: &str) -> Result<Vec<u8>> {
+    pub async fn synthesize(&self, text: &str, voice: Option<&str>) -> Result<Vec<u8>> {
         let base = self.config.tts.as_deref().ok_or(Failure::Unavailable)?;
         if text.trim().is_empty() || text.len() > 2048 {
             return Err(Failure::BadInput);
         }
-        let request = json!({"model":"kokoro","voice":self.config.voice,
+        if voice.is_some_and(|v| !VOICES.contains(&v)) {
+            return Err(Failure::BadInput);
+        }
+        let request = json!({"model":"kokoro","voice":voice.unwrap_or(&self.config.voice),
             "input":text,"response_format":"wav"});
         let response = self
             .client
