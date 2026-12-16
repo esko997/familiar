@@ -213,12 +213,14 @@ void connection() {
 void command() {
   if (!strcmp(usb, "info")) {
     Serial.printf("FAMILIAR %s board=%d state=%s wifi=%d verified=%d mic=%d "
-                  "speaker=%d touch=%d rtc=%d psram=%u heap=%u busy=%d\n",
+                  "speaker=%d touch=%d rtc=%d psram=%u heap=%u busy=%d "
+                  "lcd=%dx%d rotation=%u\n",
                   FAMILIAR_VERSION, int(M5.getBoard()), label(mode),
                   int(WiFi.isConnected()), verified, int(M5.Mic.isEnabled()),
                   int(M5.Speaker.isEnabled()), int(M5.Touch.isEnabled()),
                   int(M5.Rtc.isEnabled()), ESP.getPsramSize(),
-                  ESP.getFreeHeap(), busy);
+                  ESP.getFreeHeap(), busy, M5.Display.width(),
+                  M5.Display.height(), unsigned(M5.Display.getRotation()));
     return;
   }
   if (mode == Mode::Listening || busy) {
@@ -287,7 +289,9 @@ void setup() {
   cfg.serial_baudrate = 0;
   cfg.internal_imu = false;
   M5.begin(cfg);
-  M5.Display.setRotation(1);
+  // The CoreS3 panel is already landscape at rotation zero. Its native
+  // orientation must match the 320 x 240 canvas and touch coordinates.
+  M5.Display.setRotation(0);
   M5.Speaker.end();
   M5.Mic.end();
   sound = (uint8_t *)ps_malloc(audio::capacity);
