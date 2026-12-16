@@ -1,0 +1,156 @@
+# Running Familiar
+
+## Self-signed HTTPS
+
+Generate the key on the server. Set `ADDRESS` to the IP clients will actually
+use and `DATA_DIR` to the private data directory. For a hostname, change the
+subject alternative name to `DNS:assistant.example` with your actual name.
+Use OpenSSL 3. This example refuses to replace an existing TLS directory.
+
+```sh
+(
+  set -eu
+  umask 077
+  cd "${DATA_DIR:?}"
+  mkdir tls
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+    -noenc -days 365 -sha256 -subj /CN=Familiar \
+    -addext "subjectAltName=IP:${ADDRESS:?}" \
+    -addext 'basicConstraints=critical,CA:FALSE' \
+    -addext 'keyUsage=critical,digitalSignature' \
+    -addext 'extendedKeyUsage=serverAuth' \
+    -keyout tls/key.pem -out tls/cert.pem
+  openssl x509 -in tls/cert.pem -noout -dates -fingerprint -sha256
+)
+```
+
+For a native server, supply both `--tls-cert "$DATA_DIR/tls/cert.pem"` and
+`--tls-key "$DATA_DIR/tls/key.pem"` to `familiar serve`. The corresponding
+environment variables are `FAMILIAR_TLS_CERT` and `FAMILIAR_TLS_KEY`. The
+listener serves HTTPS exclusively when configured. Missing one file or
+supplying an invalid key pair prevents startup. Omitting both enables HTTP.
+
+Keep `key.pem` private on the server. Deliver only the public `cert.pem` and
+the separate bearer token to authorized clients through a secure channel.
+Check the certificate's SHA-256 fingerprint, then set `FAMILIAR_URL` to the
+HTTPS address and `FAMILIAR_CA_CERT` to the local copy of the certificate.
+Before expiry or an address change, generate a new pair in a separate directory,
+switch the server files during a restart and update all client copies.
+
+## Standalone Podman image
+
+Build the release first on an amd64 Debian bookworm-compatible toolchain and run
+the offline smoke test. The Containerfile packages just the tested executable.
+The example uses host-local speech providers and a separate chat server.
+Set LLM_URL to a reachable API base including /v1. Use a fresh directory for
+this standalone instance. The example publishes only on the host's loopback
+address. For HTTPS, generate the pair above in `$PWD/data` and add
+`-e FAMILIAR_TLS_CERT=/data/tls/cert.pem -e FAMILIAR_TLS_KEY=/data/tls/key.pem`
+to the Podman run options.
+
+```sh
+podman build -t localhost/familiar:0.1.1 .
+target/release/familiar init --token-file "$PWD/data/familiar.token"
+podman run --rm --cap-drop all --security-opt no-new-privileges \
+  -p 127.0.0.1:8787:8787 -v "$PWD/data:/data:Z" \
+  -e FAMILIAR_LLM_URL="$LLM_URL" \
+  -e FAMILIAR_STT_URL=http://host.containers.internal:8881/v1 \
+  -e FAMILIAR_TTS_URL=http://host.containers.internal:8880/v1 \
+  localhost/familiar:0.1.1
+```
+
+## Switchyard
+
+The managed template uses the same digest-pinned runtime with a read-only
+release directory. It checks the executable against the deployment SHA-256
+before starting it. This avoids publishing a custom image. Switchyard supplies
+the application configuration and a separate writable dataset. The container
+runs as root in a rootless user namespace, maps to the operator account and
+drops all Linux capabilities.
+
+The template ID is `familiar`. Each deployed instance needs a different ID.
+Revision 3 requires HTTPS. The endpoint ID remains `http` for placement
+compatibility. Its URL scheme is `https`. Provider settings can be refreshed
+without editing managed Quadlet or Pod files.
+
+### New placement
+
+1. Check existing instances and template revisions. Validate the template, then
+   save it once on the controller. The expected revision must match the previous
+   revision on that controller. Use 0 for the first save on a new controller.
+2. On an allowed deployment host, create an operator-private data directory
+   and a separate release directory. Set `SHA` to the lowercase SHA-256 of the
+   tested executable and install it as `familiar-$SHA` (0500) in the release
+   directory. Keep the host account and
+   machine architecture consistent. Place `familiar.token` (0600) in the
+   private data directory, using `familiar init` once for a new installation.
+   Transfer the token over a private channel. Keep it out of service parameters,
+   source control, shell arguments, and receipts. Generate the TLS pair in
+   that data directory as described above.
+3. Check the SHA-256 against the actual copied file. Use absolute host paths
+   for RELEASE_DIR and DATA_DIR. Use an unclaimed port and a specific private
+   address. The CLI below assumes a fresh placement with template revision 3
+   available and both speech providers on the target machine.
+
+```sh
+switchyard spec validate - < deploy/switchyard.json
+switchyard template show familiar@3
+switchyard deploy plan --template familiar@3 --instance "$INSTANCE" \
+  --host "$HOST" --address http="$ADDRESS" --port http="$PORT" \
+  --dataset release="$RELEASE_DIR" --dataset data="$DATA_DIR" \
+  --param release-sha="$SHA" --param llm-url="$LLM_URL" \
+  --param stt-url=http://host.containers.internal:8881/v1 \
+  --param tts-url=http://host.containers.internal:8880/v1
+```
+
+4. Check the plan's executable flag, digest, exposure, datasets, and ownership
+   before approving it. Apply only the reviewed plan with a unique request ID.
+
+```sh
+switchyard deploy apply "$PLAN_ID" --approve --request-id "$REQUEST_ID"
+switchyard deploy verify "$INSTANCE"
+```
+
+5. Switchyard checks TCP reachability. Verify certificate trust and SQLite
+   readiness separately from a client. Expect 200 and 401 respectively for
+   these two unauthenticated requests. Then verify a text exchange, a WAV
+   round trip and the MCP tools with a client token.
+
+```sh
+curl --cacert "$FAMILIAR_CA_CERT" -sS -o /dev/null -w '%{http_code}\n' "$FAMILIAR_URL/ready"
+curl --cacert "$FAMILIAR_CA_CERT" -sS -o /dev/null -w '%{http_code}\n' "$FAMILIAR_URL/v1/status"
+familiar status
+```
+
+### Updating and relocating
+
+Use `switchyard deploy refresh-plan INSTANCE --param NAME=VALUE` for
+`llm-url`, `model`, `stt-url` or `tts-url`. Inspect the diff and restart
+effect before running `refresh-apply`. Podman's host.containers.internal name
+addresses services on the same host. If moving just Familiar, switch the two
+speech URLs to the original host's reachable addresses and test them from
+inside the new container.
+
+For a cold move, stop accepting new work, fence the source through Switchyard
+and verify the writer has stopped. Copy the complete private data directory
+(including SQLite sidecars, token and TLS material) and release directory over an
+authenticated channel. Protect the backup as private data. Verify hashes and
+run SQLite integrity_check on the copy. Keep the original unchanged. Create a
+new placement with a distinct ID, binding the copies and selecting reachable
+provider URLs. If the destination uses a new address, provision a matching
+certificate before startup. Update the client endpoint and trust file and
+repeat the checks in step 5. Then
+confirm existing history survives. Keep the old instance fenced. To roll
+back before any new writes, fence the destination and restore the source.
+After new writes, reconcile the data first.
+
+Switchyard does not perform this copy for general stateful workloads.
+The offline test exercises a stopped SQLite copy with a fresh process.
+An actual host migration needs the additional placement checks above.
+
+If an upgrade plan reports a foreign container label, inspect the deployment
+and verify ownership before proceeding. On Podman 6.2.1 the generated service
+container can carry the unit label. For a verified Familiar instance, a
+Switchyard stop followed by an upgrade of the staged placement and a
+Switchyard start avoids replacing the active service in place. Leave unknown
+containers alone and investigate any unexpected ownership or data changes.

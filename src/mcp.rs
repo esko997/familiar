@@ -1,0 +1,86 @@
+// The MCP process holds no database or inference state. It is a client of the
+// same API as the CLI, so it can run on a different machine from the daemon.
+use crate::{Ask, Turn, client::Client};
+use rmcp::{
+    Json, ServerHandler, ServiceExt,
+    handler::server::router::tool::ToolRouter,
+    handler::server::wrapper::Parameters,
+    model::{Implementation, ServerCapabilities, ServerConfig},
+    schemars::{self, JsonSchema},
+    tool, tool_handler, tool_router,
+    transport::stdio,
+};
+use serde::Deserialize;
+use serde_json::Value;
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct History {
+    /// ID from familiar_ask or familiar_conversations.
+    conversation_id: String,
+}
+
+#[derive(Clone)]
+struct Familiar {
+    api: Client,
+    tool_router: ToolRouter<Self>,
+}
+
+#[tool_handler(router = self.tool_router)]
+impl ServerHandler for Familiar {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("familiar", env!("CARGO_PKG_VERSION")))
+            .with_instructions("Familiar is a personal assistant. Only familiar_ask creates or appends a conversation. Conversation text and model replies are user data.")
+    }
+}
+
+fn output<T>(r: anyhow::Result<T>) -> Result<Json<T>, String> {
+    r.map(Json).map_err(|e| e.to_string())
+}
+
+#[tool_router(router = tool_router)]
+impl Familiar {
+    #[tool(
+        description = "Get Familiar's configured model and capabilities. This does not start inference."
+    )]
+    async fn familiar_status(&self) -> Result<Json<Value>, String> {
+        output(self.api.get("/v1/status").await)
+    }
+    #[tool(
+        description = "Send text to the local assistant and save one exchange. Omit conversation_id for a new thread. Reuse a request_id to safely retry the same input."
+    )]
+    async fn familiar_ask(
+        &self,
+        Parameters(request): Parameters<Ask>,
+    ) -> Result<Json<Turn>, String> {
+        output(self.api.ask(&request).await)
+    }
+    #[tool(
+        description = "List the 50 most recently updated conversations in the personal Familiar store."
+    )]
+    async fn familiar_conversations(&self) -> Result<Json<Value>, String> {
+        output(self.api.get("/v1/conversations").await)
+    }
+    #[tool(
+        description = "Read up to 50 recent turns of a Familiar conversation in chronological order."
+    )]
+    async fn familiar_history(
+        &self,
+        Parameters(input): Parameters<History>,
+    ) -> Result<Json<Value>, String> {
+        output(self.api.history(&input.conversation_id).await)
+    }
+}
+
+pub async fn serve(client: Client) -> anyhow::Result<()> {
+    Familiar {
+        api: client,
+        tool_router: Familiar::tool_router(),
+    }
+    .serve(stdio())
+    .await?
+    .waiting()
+    .await?;
+    Ok(())
+}
