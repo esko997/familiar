@@ -1,4 +1,5 @@
 #include "service.h"
+#include "spoken.h"
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
 #include <Preferences.h>
@@ -13,6 +14,7 @@ QueueHandle_t requests, updates;
 
 namespace {
 char conversation[37]{};
+bool fastVoice = false;
 uint8_t *jsonBuffer;
 constexpr size_t jsonLimit = 65536;
 
@@ -94,7 +96,8 @@ void fail(const char *message) { sendUpdate(Mode::Error, message, true); }
 
 const char *failure;
 int call(const char *path, const uint8_t *body = nullptr, size_t len = 0,
-         bool wavIn = false, uint8_t *binaryOut = nullptr) {
+         bool wavIn = false, uint8_t *binaryOut = nullptr,
+         size_t capacity = audio::capacity) {
   failure = "Wi-Fi disconnected";
   if (stopLatch.cancelled() || !WiFi.isConnected())
     return 0;
@@ -118,7 +121,7 @@ int call(const char *path, const uint8_t *body = nullptr, size_t len = 0,
   int got = 0;
   if (status == 200) {
     int size = http.getSize();
-    size_t cap = binaryOut ? audio::capacity : jsonLimit;
+    size_t cap = binaryOut ? capacity : jsonLimit;
     failure = "Reply too large";
     if (size > 0 && size_t(size) <= cap) {
       Sink sink(binaryOut ? binaryOut : jsonBuffer, cap);
@@ -145,19 +148,20 @@ int call(const char *path, const uint8_t *body = nullptr, size_t len = 0,
   http.end();
   return stopLatch.cancelled() ? 0 : got;
 }
-int post(const char *path, JsonDocument &doc, uint8_t *speech = nullptr) {
+int post(const char *path, JsonDocument &doc, uint8_t *speech = nullptr,
+         size_t capacity = audio::capacity) {
   String payload;
   serializeJson(doc, payload);
   return call(path, (const uint8_t *)payload.c_str(), payload.length(), false,
-              speech);
+              speech, capacity);
 }
 
 bool speak(const char *line, const Profile &profile, uint8_t *buffer = sound,
-           audio::Clip &out = clip) {
+           audio::Clip &out = clip, size_t capacity = audio::capacity) {
   StaticJsonDocument<128> doc;
   doc["text"] = line;
   doc["voice"] = profile.id;
-  int got = post("/v1/audio/speech", doc, buffer);
+  int got = post("/v1/audio/speech", doc, buffer, capacity);
   if (!got)
     return false;
   failure = "Unsupported audio";
@@ -237,6 +241,7 @@ void process(Request req) {
       fail("Check voice services");
       return;
     }
+    fastVoice = doc["spoken_turns"] | false;
     sendUpdate(Mode::Ready, "Hold to talk", true);
     return;
   }
@@ -279,12 +284,26 @@ void process(Request req) {
   question["text"] = prompt;
   if (*conversation && req.job != Job::Demo)
     question["conversation_id"] = (const char *)conversation;
-  int got = post("/v1/turns", question);
+  // A capability check keeps mute and older deployments on the JSON route.
+  // Never retry an uncertain turn on a second route (it might be saved).
+  static uint8_t *tail = nullptr;
+  if (req.choice.volume && !tail)
+    tail = static_cast<uint8_t *>(ps_malloc(audio::capacity));
+  bool combined = fastVoice && req.choice.volume && tail;
+  String route = "/v1/turns";
+  if (combined) {
+    route += "/spoken?voice=";
+    route += profile.id;
+  }
+  int got = post(route.c_str(), question, combined ? sound : nullptr);
   if (!got) {
     fail(failure);
     return;
   }
-  if (deserializeJson(doc, jsonBuffer, got) ||
+  size_t offset = combined ? spoken::offset(sound, got) : 0;
+  if ((combined && !offset) ||
+      deserializeJson(doc, combined ? sound + 4 : jsonBuffer,
+                      combined ? offset - 4 : size_t(got)) ||
       !doc["text"].is<const char *>() ||
       !doc["conversation_id"].is<const char *>()) {
     fail("Unexpected reply");
@@ -292,34 +311,59 @@ void process(Request req) {
   }
   if (req.job != Job::Demo)
     copyField(conversation, doc["conversation_id"].as<const char *>());
-  String answer = passage(doc["text"].as<const char *>());
-  sendUpdate(Mode::Answer, answer.c_str());
+  String answer = combined ? String(doc["text"].as<const char *>())
+                           : passage(doc["text"].as<const char *>());
   if (!req.choice.volume || answer.isEmpty() || stopLatch.cancelled()) {
     sendUpdate(Mode::Answer,
                answer.isEmpty() ? "No spoken reply" : answer.c_str(), true);
     return;
   }
-  // The first WAV can play while the worker synthesizes the remainder.
-  // PSRAM for the second WAV is optional and never aliases active playback.
-  static uint8_t *tail = nullptr;
-  size_t cut = speechBreak(answer.c_str(), answer.length());
-  if (cut && !tail)
-    tail = static_cast<uint8_t *>(ps_malloc(audio::capacity));
-  if (!tail)
-    cut = 0;
+  size_t cut = 0;
+  if (combined) {
+    cut = doc["opening_bytes"] | size_t(0);
+    if (!spoken::validCut(answer.c_str(), answer.length(), cut) ||
+        !audio::parse(sound + offset, got - offset, clip)) {
+      sendUpdate(Mode::Answer, answer.c_str(), true);
+      return;
+    }
+    if (cut == answer.length())
+      cut = 0;
+  } else if (tail)
+    cut = speechBreak(answer.c_str(), answer.length());
+  sendUpdate(Mode::Answer, answer.c_str());
   String first = cut ? answer.substring(0, cut) : answer;
-  if (!speak(first.c_str(), profile)) {
+  if (!combined && !speak(first.c_str(), profile)) {
     sendUpdate(Mode::Answer, answer.c_str(), true);
     return;
   }
   sendUpdate(Mode::Speaking, first.c_str(), !cut, clip);
-  if (cut) {
-    audio::Clip rest;
-    if (!stopLatch.cancelled() &&
-        speak(answer.c_str() + cut + 1, profile, tail, rest))
-      sendUpdate(Mode::Speaking, answer.c_str() + cut + 1, true, rest);
-    else
+  if (!cut)
+    return;
+  // Keep each queued WAV in its own aligned region of the tail buffer.
+  // No memory is recycled until playback or cancellation completes.
+  size_t used = 0;
+  String rest = answer.substring(cut + 1);
+  rest.trim();
+  for (unsigned i = 0; i < 5; ++i) {
+    size_t len = combined && i < 4
+                     ? spoken::nextClip(rest.c_str(), rest.length())
+                     : rest.length();
+    String line = rest.substring(0, len);
+    audio::Clip segment;
+    if (stopLatch.cancelled() || used >= audio::capacity ||
+        !speak(line.c_str(), profile, tail + used, segment,
+               audio::capacity - used)) {
       sendUpdate(Mode::Answer, answer.c_str(), true);
+      return;
+    }
+    const auto *end =
+        reinterpret_cast<const uint8_t *>(segment.pcm + segment.count);
+    used = (size_t(end - tail) + 3) & ~size_t(3);
+    rest.remove(0, len);
+    rest.trim();
+    sendUpdate(Mode::Speaking, line.c_str(), rest.isEmpty(), segment);
+    if (rest.isEmpty())
+      return;
   }
 }
 } // namespace

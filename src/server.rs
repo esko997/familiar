@@ -1,8 +1,8 @@
-use crate::{AUDIO_LIMIT, Ask, Serve, Turn, http, store, upstream::Providers};
+use crate::{AUDIO_LIMIT, Ask, Serve, Turn, http, spoken, store, upstream::Providers};
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, Request, State},
+    extract::{DefaultBodyLimit, Path, Query, Request, State},
     http::{StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -101,7 +101,7 @@ async fn status(State(app): State<Shared>) -> Json<Value> {
     Json(
         json!({"name":"Familiar","voice_choices":crate::upstream::VOICES,"version":env!("CARGO_PKG_VERSION"),"model":c.model,
         "search_configured":app.upstream.search_url.is_some(),"timezone":c.timezone,
-        "transcription_configured":c.stt.is_some(),"speech_configured":c.tts.is_some()}),
+        "spoken_turns":c.tts.is_some(), "transcription_configured":c.stt.is_some(),"speech_configured":c.tts.is_some()}),
     )
 }
 // Both endpoints read from one atomically replaced, fixed file. The board
@@ -169,6 +169,9 @@ async fn history(State(app): State<Shared>, Path(id): Path<String>) -> Result<Js
     Ok(Json(json!({"conversation_id":id,"turns":turns})))
 }
 async fn ask(State(app): State<Shared>, Json(input): Json<Ask>) -> Result<Json<Turn>> {
+    turn(&app, input, None).await.map(Json)
+}
+async fn turn(app: &App, input: Ask, opening: Option<spoken::Opening>) -> Result<Turn> {
     if input.text.trim().is_empty()
         || input.text.len() > 8192
         || input
@@ -185,7 +188,7 @@ async fn ask(State(app): State<Shared>, Json(input): Json<Ask>) -> Result<Json<T
     // One model slot, no unbounded queue or overlapping updates to the same thread.
     let _permit = app.turns.try_acquire().map_err(|_| Failure::Busy)?;
     if let Some(cached) = store::replay(&app.db, &input).await? {
-        return Ok(Json(cached));
+        return Ok(cached);
     }
     let history = match &input.conversation_id {
         Some(id) => store::history(&app.db, id, 8).await?,
@@ -193,11 +196,61 @@ async fn ask(State(app): State<Shared>, Json(input): Json<Ask>) -> Result<Json<T
     };
     let (answer, sources) = tokio::time::timeout(
         std::time::Duration::from_secs(app.upstream.config.timeout),
-        app.upstream.chat(history, &input.text),
+        app.upstream.chat(history, &input.text, opening),
     )
     .await
     .map_err(|_| Failure::Timeout)??;
-    Ok(Json(store::create(&app.db, input, answer, sources).await?))
+    store::create(&app.db, input, answer, sources).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Voice {
+    voice: String,
+}
+
+async fn spoken_turn(
+    State(app): State<Shared>,
+    Query(v): Query<Voice>,
+    Json(input): Json<Ask>,
+) -> Result<Response> {
+    if !crate::upstream::VOICES.contains(&v.voice.as_str()) {
+        return Err(Failure::BadInput);
+    }
+    if app.upstream.config.tts.is_none() {
+        return Err(Failure::Unavailable);
+    }
+    let _permit = app.speech.try_acquire().map_err(|_| Failure::Busy)?;
+    let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+    // Structured concurrency keeps synthesis tied to this request even
+    // when the model fails or a device disconnects. Replays skip the model.
+    let early = async {
+        let Ok(line) = rx.await else {
+            return Ok::<_, Failure>(None);
+        };
+        let wave = app.upstream.synthesize(&line, Some(&v.voice)).await.ok();
+        Ok(Some((line, wave)))
+    };
+    let (answer, preview) = tokio::try_join!(turn(&app, input, Some(tx)), early)?;
+    let text = spoken::passage(&answer.text);
+    let cut = spoken::split(&text);
+    let wave = match preview {
+        Some((line, wave)) if line == text[..cut] => wave,
+        _ => app
+            .upstream
+            .synthesize(&text[..cut], Some(&v.voice))
+            .await
+            .ok(),
+    };
+    let wav = wave
+        .as_deref()
+        .filter(|bytes| bytes.len() <= 2 * 1024 * 1024 - 4096)
+        .unwrap_or_default();
+    Ok((
+        [(header::CONTENT_TYPE, "application/vnd.familiar.spoken")],
+        spoken::packet(&answer.conversation_id, &text, cut, wav),
+    )
+        .into_response())
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -252,6 +305,7 @@ pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
     });
     let routes = Router::new()
         .route("/v1/turns", post(ask))
+        .route("/v1/turns/spoken", post(spoken_turn))
         .route("/v1/conversations", get(list))
         .route("/v1/conversations/{id}", get(history))
         .route("/v1/status", get(status))

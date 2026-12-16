@@ -49,14 +49,14 @@ address. For HTTPS, generate the pair above in `$PWD/data` and add
 to the Podman run options.
 
 ```sh
-podman build -t localhost/familiar:0.5.0 .
+podman build -t localhost/familiar:0.6.0 .
 target/release/familiar init --token-file "$PWD/data/familiar.token"
 podman run --rm --cap-drop all --security-opt no-new-privileges \
   -p 127.0.0.1:8787:8787 -v "$PWD/data:/data:Z" \
   -e FAMILIAR_LLM_URL="$LLM_URL" \
   -e FAMILIAR_STT_URL=http://host.containers.internal:8881/v1 \
   -e FAMILIAR_TTS_URL=http://host.containers.internal:8880/v1 \
-  localhost/familiar:0.5.0
+  localhost/familiar:0.6.0
 ```
 
 ## Switchyard
@@ -69,7 +69,7 @@ runs as root in a rootless user namespace, maps to the operator account and
 drops all Linux capabilities.
 
 The template ID is `familiar`. Each deployed instance needs a different ID.
-Revision 7 uses Familiar 0.5.0 and keeps the [optional web search](../README.md#web-search)
+Revision 8 uses Familiar 0.6.0 and keeps the [optional web search](../README.md#web-search)
 settings introduced in revision 6. Set `search-url` to a trusted SearXNG endpoint ending in
 `/search` with JSON enabled. Use `off` (the default) to disable it. Set
 `timezone` to the operator's IANA zone, default UTC. No inbound search port
@@ -102,13 +102,13 @@ Quadlet or Pod files.
    that data directory as described above.
 3. Check the SHA-256 against the actual copied file. Use absolute host paths
    for RELEASE_DIR and DATA_DIR. Use an unclaimed port and a specific private
-   address. The CLI below assumes a fresh placement with template revision 7
+   address. The CLI below assumes a fresh placement with template revision 8
    available and both speech providers on the target machine.
 
 ```sh
 switchyard spec validate - < deploy/switchyard.json
-switchyard template show familiar@7
-switchyard deploy plan --template familiar@7 --instance "$INSTANCE" \
+switchyard template show familiar@8
+switchyard deploy plan --template familiar@8 --instance "$INSTANCE" \
   --host "$HOST" --address http="$ADDRESS" --port http="$PORT" \
   --dataset release="$RELEASE_DIR" --dataset data="$DATA_DIR" \
   --param release-sha="$SHA" --param llm-url="$LLM_URL" \

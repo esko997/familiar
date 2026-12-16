@@ -2,6 +2,7 @@ mod client;
 mod mcp;
 mod search;
 mod server;
+mod spoken;
 mod store;
 mod upstream;
 

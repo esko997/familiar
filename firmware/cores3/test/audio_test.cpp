@@ -1,14 +1,62 @@
 #include "../src/audio.h"
+#include "../src/idle.h"
 #include "../src/interaction.h"
 #include "../src/motion.h"
 #include "../src/ota.h"
 #include "../src/picker.h"
 #include "../src/profiles.h"
+#include "../src/spoken.h"
 #include <cassert>
 #include <fstream>
 #include <vector>
 
 int main(int argc, char **argv) {
+  uint8_t frame[16]{};
+  audio::put(frame, 12);
+  assert(spoken::offset(frame, 16) == 16);
+  assert(!spoken::offset(frame, 15) && !spoken::offset(frame, 3));
+  audio::put(frame, UINT32_MAX);
+  assert(!spoken::offset(frame, 16));
+  audio::put(frame, 3);
+  assert(!spoken::offset(frame, 16));
+  assert(spoken::validCut("hi! there", 9, 3));
+  assert(spoken::validCut("hi! there", 9, 9));
+  assert(!spoken::validCut("hi! there", 9, 2));
+  assert(!spoken::validCut("hi! there", 9, 10));
+  std::string sentence = "A forager bee returns to the hive and performs a "
+                         "figure-eight movement on the comb.";
+  std::string rest = sentence + " " + std::string(310, 'x');
+  assert(spoken::nextClip(rest.data(), rest.size()) == sentence.size());
+  assert(spoken::nextClip(sentence.data(), sentence.size()) == sentence.size());
+  rest = std::string(80, 'a') + ", " + std::string(72, 'b') +
+         ". More words follow this sentence.";
+  assert(spoken::nextClip(rest.data(), rest.size()) == 81);
+  for (size_t size = 1; size <= rest.size(); ++size) {
+    size_t cut = spoken::nextClip(rest.data(), size);
+    assert(cut && spoken::validCut(rest.data(), size, cut));
+  }
+  Idle idle;
+  const uint32_t start = UINT32_MAX - 10000;
+  idle.activity(start);
+  assert(idle.stage(start + 29999) == Idle::Stage::Awake);
+  assert(idle.stage(start + 30000) == Idle::Stage::Dim);
+  assert(idle.stage(start + 89999) == Idle::Stage::Dim);
+  assert(idle.stage(start + 90000) == Idle::Stage::Off);
+  assert(!idle.moved(NAN, 1, 0, 0, 0, 0));
+  assert(!idle.moved(0, 1, 0, 0, 0, 0));
+  assert(!idle.moved(.02f, .97f, .01f, 1, -2, 0));
+  assert(!idle.moved(.09f, 1, 0, 0, 0, 0));
+  assert(idle.moved(.14f, 1, 0, 0, 0, 0));
+  assert(idle.moved(.14f, 1, 0, 0, -28, 0));
+  idle.activity(start + 90001);
+  assert(idle.stage(start + 90002) == Idle::Stage::Awake);
+  Battery battery;
+  battery.update(100, 5000);
+  assert(battery.usb && battery.pixels() == 22);
+  battery.update(1, 0);
+  assert(!battery.usb && battery.pixels() == 1);
+  battery.update(255, 0);
+  assert(battery.percent == -1 && !battery.pixels());
   StopLatch stop;
   assert(!stop.cancelled() && !stop.swallow(999));
   stop.stop(true, UINT32_MAX - 100);

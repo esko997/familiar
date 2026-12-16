@@ -2,6 +2,7 @@ use crate::{
     Serve,
     search::{self, Action, Decision, Source},
     server::{Failure, Result},
+    spoken,
 };
 use reqwest::{
     Client, Response,
@@ -35,7 +36,12 @@ pub fn wav(bytes: &[u8]) -> bool {
 }
 
 impl Providers {
-    pub async fn chat(&self, history: Vec<Value>, text: &str) -> Result<(String, Vec<Source>)> {
+    pub async fn chat(
+        &self,
+        history: Vec<Value>,
+        text: &str,
+        opening: Option<spoken::Opening>,
+    ) -> Result<(String, Vec<Source>)> {
         let local = jiff::Timestamp::now().to_zoned_datetime(self.zone.clone());
         let now = format!(
             "{} ({})",
@@ -51,6 +57,9 @@ impl Providers {
             );
         } else {
             system.push_str(" Live web search is disabled on this server.");
+        }
+        if opening.is_some() {
+            system.push_str(" The listener is using a small speaker. Start with one clear sentence of about eight to twelve words. For a simple fact, one sentence is enough. For explanations, aim for two or three short sentences unless asked for detail. In a briefing, give each headline its own sentence. Avoid markdown.");
         }
         let mut question = text.to_owned();
         let mut sources = Vec::new();
@@ -122,12 +131,15 @@ impl Providers {
             messages.push(json!({"role":"assistant","content":row["assistant"]}));
         }
         messages.push(json!({"role":"user","content":question}));
-        let body = json!({"model":self.config.model,"messages":messages,"stream":false,
+        let body = json!({"model":self.config.model,"messages":messages,"stream":opening.is_some(),
             "max_tokens":768,"chat_template_kwargs":{"enable_thinking":false}});
-        Ok((self.complete(body).await?, sources))
+        Ok((self.completion(body, opening).await?, sources))
     }
 
     async fn complete(&self, body: Value) -> Result<String> {
+        self.completion(body, None).await
+    }
+    async fn completion(&self, body: Value, opening: Option<spoken::Opening>) -> Result<String> {
         let response = self
             .client
             .post(format!(
@@ -136,8 +148,18 @@ impl Providers {
             ))
             .json(&body)
             .send()
-            .await;
-        let value: Value = serde_json::from_slice(&bounded(response, 1024 * 1024).await?)
+            .await?
+            .error_for_status()?;
+        if let Some(tx) = opening
+            && response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|s| s.to_str().ok())
+                .is_some_and(|s| s.starts_with("text/event-stream"))
+        {
+            return spoken::read(response, tx).await;
+        }
+        let value: Value = serde_json::from_slice(&bounded(Ok(response), 1024 * 1024).await?)
             .map_err(|_| Failure::Upstream)?;
         let reply = &value["choices"][0]["message"]["content"];
         let text = reply.as_str().unwrap_or("").trim();

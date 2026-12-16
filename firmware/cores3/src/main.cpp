@@ -5,6 +5,11 @@
 
 namespace {
 Companion face;
+Idle idle;
+Battery battery;
+bool panelOff = false;
+uint32_t lastMotion = 0, lastBattery = 0, releaseAt = 0;
+bool timing = false;
 audio::Clip playing, queued;
 Choice chosen, draft;
 uint8_t restoreVolume = 5;
@@ -37,14 +42,46 @@ void show(Mode next, const String &line) {
   message = line;
   message.replace("\n", " ");
   message.replace("\r", " ");
-  M5.Display.setBrightness(mode == Mode::Doze ? 52 : 140);
+  if (!panelOff)
+    M5.Display.setBrightness(mode == Mode::Doze ? 52 : 140);
   Serial.printf("STATE %s\n", label(mode));
+}
+void wake(uint32_t now) {
+  idle.activity(now);
+  if (panelOff) {
+    panelOff = false;
+    M5.Display.wakeup();
+    M5.Display.setBrightness(140);
+    lastFrame = now - 120;
+    lastBattery = now - 10000;
+    face.rest();
+    Serial.println("PANEL ON");
+  }
+  if (mode == Mode::Doze)
+    show(Mode::Ready, "Hold to talk");
+}
+
+void sense(uint32_t now) {
+  if (menu || now - lastMotion < 32)
+    return;
+  lastMotion = now;
+  if (M5.Imu.isEnabled() && M5.Imu.update()) {
+    const auto &sample = M5.Imu.getImuData();
+    const auto &a = sample.accel;
+    const auto &g = sample.gyro;
+    if (idle.moved(a.x, a.y, a.z, g.x, g.y, g.z))
+      wake(now);
+    if (!panelOff)
+      face.tilt(now, a.x, a.z, g.z);
+  }
 }
 void submit(Job job, size_t bytes = 0) {
   Request request{job, chosen, bytes};
   if (busy || !xQueueSend(requests, &request, 0))
     return;
   busy = true;
+  if (job != Job::Voice)
+    timing = false;
   show(job == Job::Check ? Mode::Linking : Mode::Transcribing,
        job == Job::Check  ? "Checking Familiar"
        : job == Job::Demo ? "Voice self-test"
@@ -233,6 +270,10 @@ bool playSegment(audio::Clip segment) {
   if (!segment.count || !M5.Speaker.playRaw(segment.pcm, segment.count,
                                             segment.rate, false, 1, 0))
     return false;
+  if (timing) {
+    Serial.printf("FIRST_AUDIO_MS %u\n", unsigned(millis() - releaseAt));
+    timing = false;
+  }
   playing = segment;
   entered = millis();
   Serial.printf("PLAY %u %u\n", unsigned(segment.count),
@@ -241,7 +282,8 @@ bool playSegment(audio::Clip segment) {
 }
 void handleUpdates() {
   Update update;
-  while (xQueueReceive(updates, &update, 0)) {
+  // Leave later clips in the worker queue until playback advances.
+  while (!queued.count && xQueueReceive(updates, &update, 0)) {
     busy = !update.done;
     if (stopLatch.discard(update.done))
       continue;
@@ -322,6 +364,8 @@ void stopListening(bool failed = false) {
     show(Mode::Happy, "Hold and speak");
     return;
   }
+  releaseAt = start;
+  timing = true;
   submit(Job::Voice, audio::wrap(sound, samples));
 }
 void recordFrame() {
@@ -482,7 +526,8 @@ void command() {
         "speaker=%d touch=%d rtc=%d psram=%u heap=%u busy=%d "
         "lcd=%dx%d rotation=%u menu=%d selected=%u volume=%u "
         "current=%u level=%u preview=%d "
-        "ota=%d page=%u slot=%s pending=%d imu=%d\n",
+        "ota=%d page=%u slot=%s pending=%d imu=%d screen=%d battery=%d "
+        "usb=%d\n",
         FAMILIAR_VERSION, int(M5.getBoard()), label(mode),
         int(WiFi.isConnected()), verified, int(M5.Mic.isEnabled()),
         int(M5.Speaker.isEnabled()), int(M5.Touch.isEnabled()),
@@ -491,9 +536,12 @@ void command() {
         unsigned(M5.Display.getRotation()), menu, chosen.index, chosen.volume,
         menu ? draft.index : chosen.index, menu ? draft.volume : chosen.volume,
         previewPlaying, ota::enabled(), unsigned(updatePage), ota::slot(),
-        ota::pending(), M5.Imu.isEnabled());
+        ota::pending(), M5.Imu.isEnabled(), !panelOff, battery.percent,
+        battery.usb);
     return;
   }
+  if (panelOff)
+    wake(millis());
   if (!strcmp(usb, "tap") && canStop()) {
     tap();
     Serial.println("OK");
@@ -607,6 +655,8 @@ void setup() {
     chosen = Choice::unpack(prefs.getUShort("choice", chosen.packed()));
     prefs.end();
   }
+  idle.activity(millis());
+  lastBattery = millis() - 10000;
   configured = loadSettings();
   if (!configured) {
     ota::confirm(false);
@@ -625,6 +675,9 @@ void setup() {
 void loop() {
   M5.update();
   handleUpdates();
+  sense(millis());
+  if (M5.Touch.getDetail().isPressed())
+    wake(millis());
   touch();
   if (mode == Mode::Speaking)
     playFrame();
@@ -632,6 +685,7 @@ void loop() {
   serialInput();
   uint32_t now = millis();
   if (menu) {
+    idle.activity(now);
     if (previewPlaying && now - previewStart > 70 && !M5.Speaker.isPlaying())
       stopPreview();
     if (now - entered > 60000 && !busy)
@@ -652,16 +706,32 @@ void loop() {
   if ((mode == Mode::Happy && now - entered > 3500) ||
       (mode == Mode::Answer && !busy && now - entered > 18000))
     show(Mode::Ready, "Hold to talk");
-  if (mode == Mode::Ready && !pendingPress && now - entered > 30000)
-    show(Mode::Doze, "Tap to wake");
+  // Network retries alone should not relight a sleeping device.
+  if (!configured || pendingPress || taps.waiting(now) || ota::pending() ||
+      (mode != Mode::Ready && mode != Mode::Doze && mode != Mode::Error &&
+       mode != Mode::Linking))
+    idle.activity(now);
+  auto stage = idle.stage(now);
+  if (mode == Mode::Ready && stage == Idle::Stage::Dim)
+    show(Mode::Doze, "Lift or tap to wake");
+  if (stage == Idle::Stage::Off && !panelOff) {
+    M5.Display.sleep();
+    panelOff = true;
+    Serial.println("PANEL OFF");
+  }
+  if (panelOff) {
+    delay(16);
+    return;
+  }
+  if (now - lastBattery >= 10000 && mode != Mode::Listening) {
+    lastBattery = now;
+    battery.update(M5.Power.getBatteryLevel(), M5.Power.getVBUSVoltage());
+  }
   if (now - lastFrame >= (mode == Mode::Doze ? 110 : 60)) {
     lastFrame = now;
-    if (M5.Imu.isEnabled() && M5.Imu.update()) {
-      const auto &sample = M5.Imu.getImuData();
-      face.tilt(now, sample.accel.x, sample.accel.z, sample.gyro.z);
-    }
     face.render(mode, now - entered, message, meter,
-                verified && WiFi.isConnected(), chosen.index, canStop());
+                verified && WiFi.isConnected(), chosen.index, canStop(),
+                battery);
     // Reaching the loop with a provisioned board and a drawn frame is a
     // local health check. A Wi-Fi or service outage must not cause rollback.
     if (ota::pending())

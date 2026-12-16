@@ -9,6 +9,7 @@ any device that can send HTTPS requests.
 The [CoreS3 companion](firmware/cores3/README.md) is a standalone Wi-Fi client.
 Hold the touchscreen to speak, release to ask and tap once to stop a pending
 response or interrupt playback. Tilt the board to see the companion react.
+The display sleeps after 90 seconds at rest. Lift or tap to wake it.
 Double-tap to [choose a companion](firmware/cores3/README.md#choose-a-companion),
 preview its voice, adjust the volume or install a
 [signed Wi-Fi update](firmware/cores3/README.md#firmware-updates).
@@ -197,6 +198,7 @@ before commit, a retry can repeat inference.
 | GET /v1/conversations | Recent conversation summaries |
 | GET /v1/conversations/{id} | Recent exchanges, earliest first |
 | POST /v1/turns | JSON, maximum 8192 bytes of user text |
+| POST /v1/turns/spoken?voice=af_heart | Same JSON input as turns, returns a short passage and its opening audio |
 | POST /v1/audio/transcriptions | Raw WAV body up to 4 MiB, returns JSON with text |
 | GET /v1/firmware/cores3 | Signed 128-byte CoreS3 release header, 404 when unconfigured or unpublished |
 | GET /v1/firmware/cores3/image | CoreS3 application bytes, up to 2 MiB |
@@ -208,6 +210,30 @@ providers return 503, provider failures return 502 and timeouts return 504.
 A selected search that fails produces a short spoken explanation.
 The default overall chat timeout is 60 seconds. Status does not guarantee provider
 reachability. Verify an actual exchange after changing providers.
+
+### Spoken turns
+
+Use `GET /v1/status` to check `spoken_turns` and select a voice ID from
+`voice_choices`. The spoken endpoint accepts the same authentication,
+conversation ID and optional replay key as a regular turn. It occupies
+the speech slot during the request. The usual JSON endpoint remains
+available for text clients and muted devices.
+
+The server requests a streaming answer and starts speech synthesis at
+the first suitable sentence boundary. Only final answer content is used.
+Providers returning a single JSON completion work too. Familiar saves
+the complete exchange and sources before returning any audio. Replaying
+a saved request can synthesize audio again without rerunning the model.
+
+The response has type `application/vnd.familiar.spoken` and fits in 2 MiB.
+Read a little-endian unsigned 32-bit length, then that many bytes of
+UTF-8 JSON padded with spaces to a multiple of four (at most 4092 bytes).
+The object contains `conversation_id`, `text` (up to 450 UTF-8 bytes)
+and `opening_bytes` (the length of the spoken prefix in UTF-8 bytes).
+The rest of the response is one WAV. An empty audio section means the
+text was saved but synthesis failed or the WAV exceeded the size limit.
+While playing the opening, trim leading whitespace from the remaining
+text and request it from `/v1/audio/speech` using the same voice.
 
 ## Deployment
 

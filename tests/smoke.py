@@ -54,6 +54,10 @@ def request(path, data=None, *, code=200, token=True):
 class Stub(http.server.BaseHTTPRequestHandler):
     calls: ClassVar[list] = []
     voices: ClassVar[list] = []
+    started = threading.Event()
+    intro = "Honeybees dance to show other bees the way to a patch of flowers."
+    tail = " They even tell their friends how far away it is."
+    lines: ClassVar[list] = []
     queries: ClassVar[list] = []
     plans: ClassVar[list] = []
 
@@ -103,6 +107,12 @@ class Stub(http.server.BaseHTTPRequestHandler):
         data = self.rfile.read(int(self.headers["Content-Length"]))
         if self.path == "/v1/audio/speech":
             self.voices.append(json.loads(data)["voice"])
+            line = json.loads(data)["input"]
+            self.lines.append(line)
+            if line == self.intro:
+                self.started.set()
+            if line == "Speech fails":
+                return self.send_error(500)
             assert json.loads(data)["response_format"] == "wav"
             buf = io.BytesIO()
             with wave.open(buf, "wb") as w:
@@ -134,7 +144,31 @@ class Stub(http.server.BaseHTTPRequestHandler):
                 result = "invalid" if text == "bad plan" else json.dumps(plan)
             else:
                 self.calls.append(messages)
-                result = "Test reply"
+                text = messages[-1]["content"]
+                if req.get("stream") and text in ("dance", "interrupted"):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                    self.end_headers()
+
+                    def event(delta, finish=None):
+                        data = json.dumps(
+                            {"choices": [{"delta": delta, "finish_reason": finish}]}
+                        )
+                        self.wfile.write(f"data: {data}\n\n".encode())
+                        self.wfile.flush()
+
+                    event({"reasoning_content": "PRIVATE"})
+                    if text == "interrupted":
+                        event({"content": "Half a sentence"})
+                        return
+                    event({"content": self.intro + " "})
+                    # The model withholds the rest until Kokoro starts.
+                    if not self.started.wait(timeout=3):
+                        return
+                    event({"content": self.tail.strip()}, "stop")
+                    self.wfile.write(b"data: [DONE]\n\n")
+                    return
+                result = "Speech fails" if text == "mute" else "Test reply"
             if messages[-1]["content"] == "fail":
                 return self.send_error(500, "provider private details")
             body = json.dumps(
@@ -418,6 +452,38 @@ def check_search(base, folder):
     )
 
 
+def check_spoken():
+    path = "/v1/turns/spoken?voice=bf_emma"
+    request(path, {"text": "dance"}, token=False, code=401)
+    request("/v1/turns/spoken?voice=invalid", {"text": "dance"}, code=400)
+    request(path, {"text": " "}, code=400)
+    assert request("/v1/status")["spoken_turns"]
+    Stub.started.clear()
+    data = {"text": "dance", "request_id": "voice-1"}
+    packet = request(path, data)
+    count = int.from_bytes(packet[:4], "little")
+    assert count % 4 == 0 and packet[4 + count :].startswith(b"RIFF")
+    header = json.loads(packet[4 : 4 + count])
+    assert header["opening_bytes"] == len(Stub.intro.encode())
+    assert header["text"] == Stub.intro + Stub.tail
+    assert Stub.voices[-1] == "bf_emma" and Stub.lines[-1] == Stub.intro
+    assert all("PRIVATE" not in line for line in Stub.lines)
+    calls = len(Stub.calls)
+    assert request(path, data) == packet and len(Stub.calls) == calls
+    request(path, {**data, "text": "different"}, code=409)
+    thread = header["conversation_id"]
+    request(path, {"text": "interrupted", "conversation_id": thread}, code=502)
+    assert len(request("/v1/conversations/" + thread)["turns"]) == 1
+    # A JSON-only backend and a failed speech provider retain the text.
+    fallback = request(path, {"text": "mute", "conversation_id": thread})
+    assert len(fallback) == 4 + int.from_bytes(fallback[:4], "little")
+    assert json.loads(fallback[4:])["text"] == "Speech fails"
+    assert len(request("/v1/conversations/" + thread)["turns"]) == 2
+    print(
+        "PASS overlap, authenticated spoken turns, replay, interrupted upstream and text fallback"
+    )
+
+
 def check(folder, base, *, tls):
     folder.mkdir()
     Stub.calls.clear()
@@ -513,6 +579,7 @@ def check(folder, base, *, tls):
         assert first == request("/v1/turns", payload)
         assert json.loads(cli("history", cid)) == history
         assert json.loads(cli("list"))["conversations"][0]["turns"] == 2
+        check_spoken()
     check_search(base, folder)
     print(
         f"PASS ({'HTTPS' if tls else 'HTTP'}): auth, limits, retries, failure isolation, MCP/CLI/REST continuity, WAV, cold restore"

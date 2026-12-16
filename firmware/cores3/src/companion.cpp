@@ -248,7 +248,8 @@ void Companion::caption(const String &text, uint32_t age) {
   }
 }
 void Companion::render(Mode mode, uint32_t age, const String &text, float level,
-                       bool online, uint8_t index, bool canStop) {
+                       bool online, uint8_t index, bool canStop,
+                       const Battery &battery) {
   float t = millis() * .001f;
   scene(t, index);
   face(t, mode, level, index);
@@ -263,6 +264,22 @@ void Companion::render(Mode mode, uint32_t age, const String &text, float level,
   image.setTextColor(rgb(color));
   image.setTextDatum(middle_left);
   image.drawString(label(mode), 25, 14);
+  // Keep the gauge between the longest mode label and the mic timer.
+  const uint32_t cell = battery.usb             ? aqua
+                        : battery.percent < 0   ? shade
+                        : battery.percent <= 15 ? orange
+                        : battery.percent <= 30 ? gold
+                                                : mint;
+  image.drawRoundRect(140, 7, 28, 14, 3, rgb(cream));
+  image.fillRect(169, 11, 2, 6, rgb(cream));
+  if (battery.pixels())
+    image.fillRect(143, 10, battery.pixels(), 8, rgb(cell));
+  if (battery.percent < 0)
+    image.fillRect(149, 13, 10, 2, rgb(shade));
+  if (battery.usb) {
+    image.fillRect(130, 13, 7, 2, rgb(aqua));
+    image.fillRect(133, 10, 2, 8, rgb(aqua));
+  }
   image.setTextDatum(middle_right);
   image.setTextColor(rgb(live ? gold : 0xc3d3ed));
   String info = canStop ? "TAP TO STOP" : "MIC OFF";

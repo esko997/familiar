@@ -16,8 +16,21 @@ model calls and speech.
    appears to cancel while waiting or interrupt playback. Extra taps within
    450 ms of a stop tap are ignored so they won't open Settings.
 3. Hold again to continue the conversation. A short tap wakes the companion
-   or makes it wave. The display dims after 30 seconds at rest. You can hold
-   to speak directly from the dozing screen.
+   or makes it wave. Hold to speak directly from a dark screen.
+
+### Battery and standby
+
+The top bar shows the battery level. On battery power it turns gold at
+30% and orange at 15%. A plus indicates external power. A dash means the
+level is unavailable. The gauge refreshes about every ten seconds.
+
+After 30 seconds without a touch or movement the companion dozes. At
+90 seconds the LCD and backlight switch off and animation stops. Lift,
+tilt or tap to wake it. Motion is checked roughly every 32 ms. The board
+stays connected to Wi-Fi and keeps the current conversation in memory.
+The processor, touch sensor and motion sensor remain active. A tap still
+works if the motion sensor is unavailable. Settings, updates, recording
+and active responses keep the display awake.
 
 The board keeps its active conversation ID in RAM. Restart to start a new
 thread. Use `familiar list` and `familiar history ID` to see the full exchanges.
@@ -140,8 +153,9 @@ short question, transcribes it, asks the model in a separate conversation
 and plays the answer aloud. It creates one saved exchange and leaves the
 microphone off. Serial control has no command to start a recording.
 
-The following host test covers gestures, motion, cancellation, settings,
-speech splitting and WAV parsing. It also accepts a path to a 24 kHz, mono, 16-bit Familiar speech WAV.
+The following host test covers idle timing, wake thresholds, battery levels,
+gestures, cancellation, settings, speech splitting and WAV parsing.
+It also accepts a path to a 24 kHz, mono, 16-bit Familiar speech WAV.
 
 ```sh
 c++ -std=c++11 -Wall -Wextra -Werror test/audio_test.cpp -o .venv/audio-test
@@ -152,6 +166,12 @@ c++ -std=c++11 -Wall -Wextra -Werror test/audio_test.cpp -o .venv/audio-test
 
 The network task processes one turn at a time. It uses the authenticated
 `/v1/audio/transcriptions`, `/v1/turns` and `/v1/audio/speech` routes.
+With Familiar 0.6.0 and enough free PSRAM, unmuted devices use
+[spoken turns](../../README.md#spoken-turns) to fetch the opening audio
+and caption together. The device can queue up to five more clips at sentence or clause boundaries.
+The serial log reports `FIRST_AUDIO_MS` from release to queuing the first
+clip for playback. USB `info` also reports screen, battery and USB status.
+
 Input is mono 16 kHz PCM. Playback accepts mono 16-bit PCM WAV up to
 2 MiB per clip. With enough free PSRAM, the device splits longer passages
 at a sentence boundary and plays the opening while fetching the remainder.
