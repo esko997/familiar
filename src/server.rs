@@ -271,11 +271,13 @@ async fn turn(
         Some(id) => store::history(&app.db, &client.id, agents, id, 8).await?,
         None => vec![],
     };
-    let previous = history
-        .last()
-        .filter(|t| t["agent_status"] == true)
-        .and_then(|t| t["user"].as_str());
-    if let Some(answer) = app.agents.answer(&input.text, previous, agents) {
+    let previous: Vec<_> = history
+        .iter()
+        .rev()
+        .take_while(|t| t["agent_status"] == true)
+        .filter_map(|t| t["user"].as_str())
+        .collect();
+    if let Some(answer) = app.agents.answer(&input.text, &previous, agents) {
         if !agents {
             return Err(Failure::Forbidden);
         }
@@ -284,8 +286,13 @@ async fn turn(
     history.retain(|t| t["agent_status"] != true);
     let (answer, sources) = tokio::time::timeout(
         std::time::Duration::from_secs(app.upstream.config.timeout),
-        app.upstream
-            .chat(history, client.can(Scope::Search), &input.text, opening),
+        app.upstream.chat(
+            history,
+            client.can(Scope::Search),
+            agents,
+            &input.text,
+            opening,
+        ),
     )
     .await
     .map_err(|_| Failure::Timeout)??;

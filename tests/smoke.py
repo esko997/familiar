@@ -674,6 +674,7 @@ def check_devices(folder, base, cid):
 
     configure()
     ENV["FAMILIAR_DEVICES_FILE"] = str(file)
+    ENV["FAMILIAR_TIMEZONE"] = "America/New_York"
     ENV["FAMILIAR_SEARXNG_URL"] = base.removesuffix("/v1") + "/search"
     agents = "/v1/agents"
     publisher = tokens["publisher"]
@@ -758,6 +759,55 @@ def check_devices(folder, base, cid):
         )
         assert "Orchid" not in str(Stub.calls[-1])
         assert count[1:] == (len(Stub.plans), len(Stub.queries))
+        count = len(Stub.calls), len(Stub.plans), len(Stub.queries)
+        # A search-enabled client can widen the view, ask about past work,
+        # then return to a specific agent without a planner or model call.
+        active = sample["agents"][0] | {"state": "working", "needs_input": False}
+        for state in ["working", "idle"]:
+            request(
+                agents,
+                sample | {"agents": [active | {"state": state}]},
+                token=publisher,
+                method="PUT",
+                code=204,
+            )
+        observed = request(agents, token=viewer)["recent"]
+        assert observed["window_seconds"] == 1800
+        assert observed["agents"][0]["task"] == "init"
+        assert request(agents + "/attention") == b"clear"
+        report = request(
+            "/v1/turns", {"text": "What is the status of the Orchid init agent?"}
+        )
+        for text, expected in [
+            ("Does it need my input?", "idle"),
+            ("Why is it idle?", "can't see"),
+            (
+                "What have we been working on lately?",
+                "last seen working",
+            ),
+            ("Which of our projects have been active lately in Side 2D?", "Orchid"),
+            ("Which agents had activity lately?", "init"),
+            ("What's going on with the Orchid agents?", "idle"),
+        ]:
+            report = request(
+                "/v1/turns",
+                {"text": text, "conversation_id": report["conversation_id"]},
+            )
+            assert expected in report["text"], report
+        assert count == (len(Stub.calls), len(Stub.plans), len(Stub.queries))
+        request(
+            "/v1/turns",
+            {
+                "text": "What about the weather?",
+                "conversation_id": report["conversation_id"],
+            },
+        )
+        assert len(Stub.calls) > count[0] and len(Stub.plans) > count[1]
+        assert "Orchid" not in str(Stub.calls[-1]) and "Orchid" not in str(
+            Stub.plans[-1]
+        )
+        assert "Side2" in Stub.calls[-1][0]["content"]
+        assert "Side2" not in str(Stub.plans[-1])
         request(
             agents, sample | {"agents": []}, method="PUT", token=publisher, code=204
         )
@@ -768,7 +818,11 @@ def check_devices(folder, base, cid):
         assert not request(agents)["fresh"]
         assert "Orchid" not in str(request(path, token=speaker))
         request("/v1/turns", question, token=speaker, code=403)
-    del ENV["FAMILIAR_DEVICES_FILE"], ENV["FAMILIAR_SEARXNG_URL"]
+    del (
+        ENV["FAMILIAR_DEVICES_FILE"],
+        ENV["FAMILIAR_SEARXNG_URL"],
+        ENV["FAMILIAR_TIMEZONE"],
+    )
     print(
         "PASS device isolation, scoped search, status privacy, revocation and retry keys"
     )

@@ -42,6 +42,7 @@ impl Providers {
         &self,
         history: Vec<Value>,
         allow_search: bool,
+        allow_agents: bool,
         text: &str,
         opening: Option<spoken::Opening>,
     ) -> Result<(String, Vec<Source>)> {
@@ -60,6 +61,9 @@ impl Providers {
             );
         } else {
             system.push_str(" Live web search is disabled for this client.");
+        }
+        if allow_agents {
+            system.push_str(" Familiar answers read-only Side2 agent status questions separately. You do not see the feed or those turns. If asked about that capability, suggest asking 'Which Side2 agents are working?' Never invent statuses or deny that Familiar has this feature.");
         }
         if opening.is_some() {
             system.push_str(" The listener is using a small speaker. Start with one clear sentence of about eight to twelve words. For a simple fact, one sentence is enough. For explanations, aim for two or three short sentences unless asked for detail. In a briefing, give each headline its own sentence. Avoid markdown.");

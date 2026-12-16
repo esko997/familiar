@@ -182,7 +182,13 @@ history. Server administrators can still read the SQLite database.
 
 Use `familiar agents`, the `familiar_agents` MCP tool or `GET /v1/agents`.
 Check `fresh` before reporting activity. Ask “Does anyone need my input?”,
-“How are my agents doing?” or “How is the Orchid agent doing?”.
+“How are my agents doing?” or “How is the Orchid agent doing?”
+Try “Does it need input?” or “Which host is it on?” as follow-ups.
+A question like “Which agents have been working recently?” switches
+back to the connected fleet. “Which projects can you see?” lists project
+names. Follow-ups use up to eight consecutive status questions from the
+same conversation. An unrelated chat turn ends that context.
+
 Recognized questions use local word and label matching. They do not invoke
 a model or web search. A partial match is identified as such. Other phrasing
 can go to normal chat, so use the dedicated endpoint for sensitive queries.
@@ -204,6 +210,21 @@ The daemon sends one complete snapshot every ten seconds by authenticated
 snapshot is served, and only for 30 seconds. The service starts empty.
 An unavailable feed cannot establish that no one needs attention.
 An offline peer contributes to the offline count only.
+
+For recent work, Familiar keeps a last-seen-working time in RAM for each
+connected host, project and tab label. The maximum window is 30 minutes.
+The service needs to have seen the agent working. An idle tab at startup
+does not establish prior work. Observations disappear on restart, a feed
+gap of 30 seconds, or removal of the matching label. A renamed or duplicated
+tab can limit continuity. Work that starts and finishes between snapshots
+can be missed. This view cannot establish who made a change, why a task
+stopped, or what was said in an agent conversation.
+
+When the snapshot is fresh, the JSON response includes
+`recent.window_seconds`, `recent.observed_seconds` and `recent.agents`.
+Each recent entry contains `host`, `project`, `task` and
+`last_working_seconds_ago`. Use the main `agents` array for current state.
+A recent observation alone never triggers the envelope.
 
 ```json
 {

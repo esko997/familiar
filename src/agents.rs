@@ -1,6 +1,8 @@
 //! Read-only federation snapshots. No Side2 credentials, remote execution,
 //! terminal text, or language model are involved in this service.
+mod intent;
 use crate::server::{Failure, Result};
+use intent::{Kind, Question, words};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -8,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+const WINDOW: Duration = Duration::from_secs(30 * 60);
 const TTL: Duration = Duration::from_secs(30);
 
 #[derive(Deserialize, Serialize, Clone, Copy, PartialEq)]
@@ -27,6 +30,8 @@ struct Agent {
     task: String,
     state: State,
     needs_input: bool,
+    #[serde(skip)]
+    last_working: Option<Instant>,
 }
 
 #[derive(Deserialize, Default)]
@@ -35,6 +40,8 @@ pub struct Snapshot {
     hosts: Vec<String>,
     offline: u16,
     agents: Vec<Agent>,
+    #[serde(skip)]
+    since: Option<Instant>,
 }
 
 fn label(s: &str) -> bool {
@@ -48,7 +55,7 @@ fn label(s: &str) -> bool {
 pub struct Feed(RwLock<Option<(Instant, Snapshot)>>);
 
 impl Feed {
-    pub fn publish(&self, data: Snapshot) -> Result<()> {
+    pub fn publish(&self, mut data: Snapshot) -> Result<()> {
         if data.hosts.is_empty()
             || data.hosts.len() > 64
             || data.agents.len() > 256
@@ -64,7 +71,14 @@ impl Feed {
         {
             return Err(Failure::BadInput);
         }
-        *self.0.write().unwrap() = Some((Instant::now(), data));
+        let mut guard = self.0.write().unwrap();
+        let now = Instant::now();
+        let previous = guard
+            .as_ref()
+            .filter(|(at, _)| now.duration_since(*at) < TTL)
+            .map(|(_, s)| s);
+        data.observe(previous, now);
+        *guard = Some((now, data));
         Ok(())
     }
     fn read<T>(&self, f: impl FnOnce(Option<(&Snapshot, u64)>) -> T) -> T {
@@ -82,180 +96,280 @@ impl Feed {
             None => json!({"fresh":false,"briefing":UNAVAILABLE}),
             Some((s, age)) => {
                 json!({"fresh":true,"age_seconds":age,"hosts":s.hosts,"offline":s.offline,
-                "agents":s.agents,"briefing":s.summary(&[],false)})
+                "agents":s.agents,"recent":s.recent(Instant::now()),"briefing":s.summary(&Question::default())})
             }
         })
     }
-    // Resolve only status requests here. Never send snapshots to chat or search.
-    pub fn answer(&self, text: &str, previous: Option<&str>, allowed: bool) -> Option<String> {
-        let tokens = words(text);
-        let contains = |list: &[&str]| tokens.iter().any(|w| list.contains(&w.as_str()));
-        let phrase = format!(" {} ", tokens.join(" "));
-        let side = contains(&["side2", "side2d"])
-            || phrase.contains(" side two ")
-            || phrase.contains(" side 2 ");
-        let attention = [
-            " need me ",
-            " needs me ",
-            " need input ",
-            " needs input ",
-            " my input ",
-            " waiting on me ",
-            " waiting for me ",
-            " need my attention ",
-            " needs my attention ",
-            " pending input ",
-        ]
-        .iter()
-        .any(|s| phrase.contains(s));
-        let agents = contains(&["agent", "agents", "fleet", "codex", "claude"]);
-        let request = contains(&[
-            "how",
-            "up",
-            "summary",
-            "overview",
-            "attention",
-            "waiting",
-            "status",
-            "working",
-            "still",
-            "doing",
-            "running",
-            "update",
-            "progress",
-            "blocked",
-            "idle",
-            "busy",
-            "active",
-            "check",
-            "stuck",
-            "pending",
-            "report",
-            "going",
-            "happening",
-            "need",
-            "needs",
-            "briefing",
-            "list",
-            "show",
-            "which",
-            "any",
-            "approve",
-            "tell",
-            "send",
-            "stop",
-            "restart",
-        ]);
-        let follow = previous.is_some()
-            && (phrase.contains(" what about ")
-                || (request
-                    && contains(&[
-                        "they", "it", "them", "that", "those", "who", "which", "still",
-                    ])));
-        if !(side || attention || (agents && (request || contains(&["my", "our"]))) || follow) {
-            return None;
-        }
+    // Resolve status requests here. Never send snapshots to chat or search.
+    pub fn answer(&self, text: &str, prior: &[&str], allowed: bool) -> Option<String> {
+        let question = Question::parse(text, prior)?;
         if !allowed {
             return Some("This device doesn't have access to agent status.".into());
         }
-        if contains(&[
-            "send", "approve", "answer", "reject", "cancel", "restart", "stop", "kill", "reply",
-            "message",
-        ]) || phrase.contains(" tell the agent ")
-        {
+        if question.kind == Kind::Control {
             return Some(
                 "I can read agent status, but I can't send messages or take action.".into(),
             );
         }
-        let mut terms = keywords(tokens);
-        if terms.is_empty()
-            && follow
-            && let Some(prev) = previous
-        {
-            terms = keywords(words(prev));
-        }
         Some(
-            self.read(|v| {
-                v.map_or_else(|| UNAVAILABLE.into(), |(s, _)| s.summary(&terms, attention))
+            self.read(|view| {
+                view.map_or_else(|| UNAVAILABLE.into(), |(s, _)| s.summary(&question))
             }),
         )
     }
 }
 const UNAVAILABLE: &str = "I don't have a current Side2 update. Please try again shortly.";
 
-fn words(text: &str) -> Vec<String> {
-    text.to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .collect()
-}
-fn keywords(tokens: Vec<String>) -> Vec<String> {
-    const COMMON: &str = "about across active agent agents all an and any anybody anyone anything are ask at attention
-        be blocked brief briefing busy by can check connected could currently do does doing everyone
-        everything federation fleet for from get give going happening has have hey how idle in input is
-        it its just list me my need needs now of on or our out overview peers pending please progress
-        project projects quick report right running short show side side2 side2d something status still
-        stuck summary system task tasks tell that the their them there they this those to today two
-        up update us waiting what which who with work working would you your";
-    let mut terms: Vec<_> = tokens
-        .into_iter()
-        .filter(|t| t.len() > 1 && !COMMON.split_ascii_whitespace().any(|w| w == t))
-        .collect();
-    terms.sort_unstable();
-    terms.dedup();
-    terms
+impl Agent {
+    fn key(&self) -> (&str, &str, &str) {
+        (&self.host, &self.project, &self.task)
+    }
+    fn working(&self) -> bool {
+        self.state == State::Working && !self.needs_input
+    }
+    fn name(&self) -> String {
+        if self.task == self.project {
+            self.task.clone()
+        } else {
+            format!("{} in {}", self.task, self.project)
+        }
+    }
+    fn status(&self) -> &'static str {
+        if self.needs_input {
+            return "needs your input";
+        }
+        match self.state {
+            State::Idle => "is idle",
+            State::Working => "is working",
+            State::Blocked => "is blocked",
+            State::Unknown => "has no reported state",
+        }
+    }
+    fn recent(&self, now: Instant) -> Option<Duration> {
+        self.last_working
+            .map(|t| now.saturating_duration_since(t))
+            .filter(|age| *age < WINDOW)
+    }
 }
 
 impl Snapshot {
-    fn summary(&self, terms: &[String], attention_only: bool) -> String {
-        // Spoken project names often omit the numeric suffix on a tab.
-        // Only offer a partial match when two distinct words agree. State
-        // the uncertainty and use the actual label, never an inferred task.
-        let mut agents = Vec::new();
+    // There are no session IDs in this feed. Never transfer observations
+    // between ambiguous labels, missing panes or disconnected peers.
+    fn observe(&mut self, previous: Option<&Self>, now: Instant) {
+        self.since = Some(previous.and_then(|s| s.since).unwrap_or(now));
+        let mut seen = std::collections::HashMap::new();
+        for a in previous.into_iter().flat_map(|s| &s.agents) {
+            seen.entry(a.key())
+                .and_modify(|v| *v = None)
+                .or_insert(a.last_working);
+        }
+        let mut unique = std::collections::HashSet::new();
+        for a in &self.agents {
+            if !unique.insert(a.key()) {
+                seen.remove(&a.key());
+            }
+        }
+        let observed: Vec<_> = self
+            .agents
+            .iter()
+            .map(|a| {
+                if a.working() {
+                    Some(now)
+                } else {
+                    seen.get(&a.key())
+                        .copied()
+                        .flatten()
+                        .filter(|t| now.saturating_duration_since(*t) < WINDOW)
+                }
+            })
+            .collect();
+        for (agent, last_working) in self.agents.iter_mut().zip(observed) {
+            agent.last_working = last_working;
+        }
+    }
+    fn coverage(&self, now: Instant) -> Duration {
+        self.since.map_or(Duration::ZERO, |t| {
+            now.saturating_duration_since(t).min(WINDOW)
+        })
+    }
+    fn recent(&self, now: Instant) -> Value {
+        let agents = self
+            .agents
+            .iter()
+            .filter_map(|a| {
+                a.recent(now).map(|age|json!({
+            "host":a.host,"project":a.project,"task":a.task,"last_working_seconds_ago":age.as_secs()
+        }))
+            })
+            .collect::<Vec<_>>();
+        json!({"window_seconds":WINDOW.as_secs(),"observed_seconds":self.coverage(now).as_secs(),"agents":agents})
+    }
+    fn match_agents(&self, terms: &[String]) -> (Vec<&Agent>, bool) {
+        if terms.is_empty() {
+            return (self.agents.iter().collect(), false);
+        }
         let mut best = 0;
+        let mut matches = Vec::new();
+        let mut possible = Vec::new();
         for a in &self.agents {
             let labels = words(&format!("{} {} {}", a.project, a.task, a.host));
-            let score = terms
-                .iter()
-                .filter(|t| {
-                    labels.iter().any(|l| {
-                        l == *t || l.trim_end_matches(|c: char| c.is_ascii_digit()) == t.as_str()
-                    })
-                })
-                .count();
-            if score < terms.len() && score < 2 {
+            let matches_word = |word: &str| {
+                labels
+                    .iter()
+                    .any(|l| l == word || l.trim_end_matches(|c: char| c.is_ascii_digit()) == word)
+            };
+            let score = terms.iter().filter(|t| matches_word(t)).count();
+            // A shared role like "dev" alone does not identify a project.
+            // Speech recognition sometimes combines two abbreviations.
+            // Never use these shorter suffixes as exact matches.
+            if score < terms.len()
+                && !terms
+                    .iter()
+                    .any(|t| !matches!(t.as_str(), "dev" | "development") && matches_word(t))
+            {
+                let short_name = words(&a.task);
+                if short_name.first().is_some_and(|prefix| {
+                    prefix.len() >= 3
+                        && prefix.bytes().all(|b| b.is_ascii_alphabetic())
+                        && terms.iter().any(|t| {
+                            (1..=2).contains(&t.len().saturating_sub(prefix.len()))
+                                && t.ends_with(prefix)
+                        })
+                }) {
+                    possible.push(a);
+                }
                 continue;
             }
             if score > best {
                 best = score;
-                agents.clear();
+                matches.clear();
             }
             if score == best {
-                agents.push(a);
+                matches.push(a);
             }
         }
-        let mut result = if agents.is_empty() && !terms.is_empty() {
-            "I couldn't match that name on the connected hosts.".to_owned()
-        } else {
-            let pending = agents.iter().filter(|a| a.needs_input).count();
-            let working = agents
+        if matches.is_empty() && possible.len() <= 3 {
+            return (possible, true);
+        }
+        if best == 1 && terms.len() > 1 && matches.len() > 3 {
+            matches.clear();
+        }
+        (matches, best < terms.len())
+    }
+    fn summary(&self, q: &Question) -> String {
+        let mut out = self.response(q, Instant::now());
+        match self.offline {
+            0 => {}
+            1 => out.push_str(" One peer is offline."),
+            n => out.push_str(&format!(" {n} peers are offline.")),
+        }
+        out
+    }
+    fn response(&self, q: &Question, now: Instant) -> String {
+        use Kind::*;
+        if q.kind == Capabilities {
+            return format!(
+                "I can see {} Side2 agents on {} connected hosts, their project and tab names, current states, input requests, and recent work I've observed. I can't read their terminals or messages.",
+                self.agents.len(),
+                self.hosts.len()
+            );
+        }
+        if q.kind == Hosts && q.terms.is_empty() {
+            return format!(
+                "I see {} connected hosts, including {}.",
+                self.hosts.len(),
+                self.hosts
+                    .iter()
+                    .take(4)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+        let (mut agents, partial) = self.match_agents(&q.terms);
+        if agents.is_empty() && !q.terms.is_empty() {
+            return "I couldn't match that name on the connected hosts. Try the project or tab name.".into();
+        }
+        if q.others && !q.terms.is_empty() {
+            agents = self
+                .agents
                 .iter()
-                .filter(|a| a.state == State::Working && !a.needs_input)
-                .count();
-            agents.sort_by_key(|a| {
-                (
-                    !a.needs_input,
-                    a.state != State::Blocked,
-                    a.state != State::Working,
-                )
-            });
-            let mut out = if agents.len() == 1 {
-                String::new()
-            } else if attention_only && pending == 0 {
-                "No agents are asking for input.".into()
-            } else {
-                format!(
+                .filter(|a| !agents.iter().any(|b| a.key() == b.key()))
+                .collect();
+        }
+        let mut out = if partial && agents.len() > 1 {
+            "I found several possible matches. ".to_owned()
+        } else if partial {
+            "Only a partial label match. ".to_owned()
+        } else {
+            String::new()
+        };
+        if q.kind == Projects {
+            let names = agents
+                .iter()
+                .map(|a| &a.project)
+                .collect::<std::collections::BTreeSet<_>>();
+            if names.is_empty() {
+                return "I see no projects with connected agents.".into();
+            }
+            let list = names
+                .iter()
+                .take(5)
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            return format!("{out}I see agents in {list}.");
+        }
+        if q.kind == Details {
+            out.push_str("I can see labels and status, but I can't see their code, messages or terminal output. ");
+        }
+        if q.kind == Recent {
+            let minutes = self.coverage(now).as_secs() / 60;
+            let window = match minutes {
+                0 => "less than a minute".to_owned(),
+                1 => "about a minute".to_owned(),
+                n => format!("{n} minutes"),
+            };
+            agents.retain(|a| a.recent(now).is_some());
+            agents.sort_by_key(|a| a.recent(now));
+            if agents.is_empty() {
+                return format!(
+                    "{out}I've been watching for {window}. I haven't seen the connected agents working in that window."
+                );
+            }
+            out.push_str(&format!(
+                "I've been watching for {window} and have seen {} {} working.",
+                agents.len(),
+                if agents.len() == 1 { "agent" } else { "agents" }
+            ));
+        } else {
+            agents.sort_by_key(|a| (!a.needs_input, a.state != State::Blocked, !a.working()));
+            let filtered = match q.kind {
+                Working => Some("working"),
+                Idle => Some("idle"),
+                Blocked => Some("blocked"),
+                _ => None,
+            };
+            if let Some(state) = filtered {
+                agents.retain(|a| match q.kind {
+                    Working => a.working(),
+                    Idle => a.state == State::Idle && !a.needs_input,
+                    Blocked => a.state == State::Blocked,
+                    _ => false,
+                });
+                if agents.is_empty() {
+                    return format!("{out}I don't see any {state} agents in that group.");
+                }
+                if agents.len() > 1 {
+                    out.push_str(&format!("{} agents are {state}.", agents.len()));
+                }
+            } else if agents.len() != 1 {
+                let pending = agents.iter().filter(|a| a.needs_input).count();
+                let working = agents.iter().filter(|a| a.working()).count();
+                if q.kind == Attention && pending == 0 {
+                    return format!("{out}No agents are asking for input.");
+                }
+                out.push_str(&format!(
                     "{} agents, {working} working. {}",
                     agents.len(),
                     match pending {
@@ -263,52 +377,37 @@ impl Snapshot {
                         1 => "One needs input.".into(),
                         n => format!("{n} need input."),
                     }
-                )
-            };
-            for a in agents
-                .iter()
-                .filter(|a| {
-                    agents.len() == 1
-                        || !terms.is_empty()
-                        || a.needs_input
-                        || (!attention_only && pending == 0 && a.state == State::Working)
-                })
-                .take(3)
-            {
-                let state = if a.needs_input {
-                    "needs your input"
-                } else {
-                    match a.state {
-                        State::Idle => "is idle",
-                        State::Working => "is working",
-                        State::Blocked => "is blocked",
-                        State::Unknown => "has no reported state",
-                    }
-                };
-                let name = if a.task == a.project {
-                    a.project.clone()
-                } else {
-                    format!("{} in {}", a.task, a.project)
-                };
-                if out.len() + name.len() + a.host.len() > 480 {
-                    break;
+                ));
+                if q.kind == Attention || (q.terms.is_empty() && pending > 0) {
+                    agents.retain(|a| a.needs_input)
+                } else if q.terms.is_empty() && working > 0 {
+                    agents.retain(|a| a.working())
                 }
-                if !out.is_empty() {
-                    out.push(' ')
-                }
-                out.push_str(&format!("{name} on {} {state}.", a.host));
             }
-            out
-        };
-        if !agents.is_empty() && best < terms.len() {
-            result.insert_str(0, "Only a partial label match. ");
         }
-        match self.offline {
-            0 => {}
-            1 => result.push_str(" One peer is offline."),
-            n => result.push_str(&format!(" {n} peers are offline.")),
+        for a in agents.iter().take(3) {
+            let mut line = format!("{} on {} {}", a.name(), a.host, a.status());
+            if q.kind == Recent
+                && !a.working()
+                && let Some(elapsed) = a.recent(now)
+            {
+                let minutes = elapsed.as_secs() / 60;
+                line.push_str(&match minutes {
+                    0 => ", last seen working less than a minute ago".into(),
+                    1 => ", last seen working about a minute ago".into(),
+                    n => format!(", last seen working {n} minutes ago"),
+                });
+            }
+            if out.len() + line.len() > 480 {
+                break;
+            }
+            if !out.is_empty() && !out.ends_with(' ') {
+                out.push(' ')
+            }
+            out.push_str(&line);
+            out.push('.');
         }
-        result
+        out.trim().to_owned()
     }
 }
 
@@ -325,7 +424,7 @@ mod tests {
         let result = f
             .answer(
                 "How is the agent working on Orchid OS init doing?",
-                None,
+                &[],
                 true,
             )
             .unwrap();
@@ -335,12 +434,12 @@ mod tests {
                 && !result.contains("Other")
         );
         assert!(
-            f.answer("What's the status of my missing agent?", None, true)
+            f.answer("What's the status of my missing agent?", &[], true)
                 .unwrap()
                 .contains("couldn't match")
         );
         assert!(
-            f.answer("What are my agents up to?", None, true)
+            f.answer("What are my agents up to?", &[], true)
                 .unwrap()
                 .contains("2 agents")
         );
@@ -358,32 +457,188 @@ mod tests {
         };
         f.publish(snapshot()).unwrap();
         assert_eq!(f.attention(), Some(1));
-        let answer = f.answer(q, None, true).unwrap();
+        let answer = f.answer(q, &[], true).unwrap();
         assert!(answer.contains("init in Orchid-OS") && !answer.contains("Garden"));
         assert!(
-            f.answer("Does it need input?", Some(q), true)
+            f.answer("Does it need input?", &[q], true)
                 .unwrap()
                 .contains("Orchid")
         );
         assert!(
-            f.answer("What about garden?", Some(q), true)
+            f.answer("What about garden?", &[q], true)
                 .unwrap()
                 .contains("working")
         );
         assert!(
-            !f.answer("Does anyone need me?", None, false)
+            !f.answer("Does anyone need me?", &[], false)
                 .unwrap()
                 .contains("Orchid")
         );
-        assert!(f.answer("What is a travel agent?", None, true).is_none());
+        assert!(f.answer("What is a travel agent?", &[], true).is_none());
         assert!(
-            f.answer("Tell the agent to stop", None, true)
+            f.answer("Tell the agent to stop", &[], true)
                 .unwrap()
                 .contains("can't")
         );
         *f.0.write().unwrap() = Some((Instant::now() - TTL, snapshot()));
         assert_eq!(f.attention(), None);
         assert_eq!(f.view(), json!({"fresh":false,"briefing":UNAVAILABLE}));
-        assert_eq!(f.answer(q, None, true).unwrap(), UNAVAILABLE);
+        assert_eq!(f.answer(q, &[], true).unwrap(), UNAVAILABLE);
+    }
+
+    #[test]
+    fn joined_abbreviations_offer_candidates_without_matching_unrelated_dev_tabs() {
+        let f = Feed::default();
+        let mut data = example(false);
+        data.agents[1].task = "abc-build".into();
+        data.agents[2].task = "abc-docs".into();
+        f.publish(data).unwrap();
+        let answer = f
+            .answer("What's going on with the XYABC dev agents?", &[], true)
+            .unwrap();
+        assert!(
+            answer.contains("possible matches")
+                && answer.contains("abc-build")
+                && answer.contains("abc-docs")
+                && !answer.contains("Pocket-dev"),
+            "{answer}"
+        );
+        let missing = f
+            .answer("How is the missing dev agent doing?", &[], true)
+            .unwrap();
+        assert!(missing.contains("couldn't match"));
+    }
+
+    fn example(working: bool) -> Snapshot {
+        serde_json::from_value(json!({"hosts":["desk"],"offline":0,"agents":[
+            {"host":"desk","project":"Orchid","task":"Pocket-dev","state":if working {"working"}else{"idle"},"needs_input":false},
+            {"host":"desk","project":"Garden","task":"Seedlings","state":"working","needs_input":false},
+            {"host":"desk","project":"Tools","task":"Lint","state":"idle","needs_input":false}
+        ]})).unwrap()
+    }
+
+    #[test]
+    fn follows_agent_across_questions_but_allows_topic_change() {
+        let f = Feed::default();
+        f.publish(example(false)).unwrap();
+        let first = "Can you please update me on the status of the Pocket dev agent thread?";
+        let second = "Does it need input?";
+        let third = "Which host is it on?";
+        assert!(f.answer(first, &[], true).unwrap().contains("Pocket-dev"));
+        for text in [
+            "Is it still idle?",
+            "What is it working on?",
+            "Why is it idle?",
+            "What changed?",
+            "What about that agent?",
+        ] {
+            let answer = f
+                .answer(
+                    text,
+                    &["Can you see its terminal output?", third, second, first],
+                    true,
+                )
+                .unwrap();
+            assert!(
+                answer.contains("Pocket-dev") && !answer.contains("Seedlings"),
+                "{text} => {answer}"
+            );
+        }
+        let details = f
+            .answer("Can you see its terminal output?", &[first], true)
+            .unwrap();
+        assert!(details.contains("can't see") && details.contains("is idle"));
+        for text in [
+            "Where are the things we worked on lately?",
+            "Which of our projects have been active lately in Side 2D?",
+            "So which agents had recent activity?",
+            "Which agents have been active lately?",
+            "Who else is working?",
+        ] {
+            let reply = f.answer(text, &[first], true).unwrap();
+            assert!(
+                reply.contains("Seedlings") && !reply.contains("Pocket-dev"),
+                "{text} => {reply}"
+            );
+        }
+        assert!(
+            f.answer(
+                "Which of our projects have been active lately in Side 2D?",
+                &[],
+                true
+            )
+            .is_some()
+        );
+        assert!(
+            f.answer("What agents have had activity recently?", &[], true)
+                .is_some()
+        );
+        assert!(
+            f.answer(
+                "Didn't you just tell me about the Pocket deaf agent?",
+                &[first],
+                true
+            )
+            .unwrap()
+            .contains("Pocket-dev")
+        );
+        assert!(
+            f.answer("What about the weather?", &[first], true)
+                .is_none()
+        );
+        assert!(f.answer("How do trees grow?", &[first], true).is_none());
+        assert!(
+            f.answer("Which hosts are connected?", &[first], true)
+                .unwrap()
+                .contains("desk")
+        );
+        assert!(
+            f.answer("What projects can you see?", &[first], true)
+                .unwrap()
+                .contains("Garden")
+        );
+        assert!(
+            f.answer("Who is idle?", &[first], true)
+                .unwrap()
+                .contains("Lint")
+        );
+        assert!(
+            f.answer("What can you see?", &[first], true)
+                .unwrap()
+                .contains("input requests")
+        );
+    }
+
+    #[test]
+    fn observations_are_bounded_and_require_continuous_identity() {
+        let now = Instant::now();
+        let mut old = example(true);
+        old.observe(None, now - Duration::from_secs(300));
+        let mut idle = example(false);
+        idle.observe(Some(&old), now);
+        let q = Question::parse("Which Side2 agents had recent activity?", &[]).unwrap();
+        let answer = idle.response(&q, now);
+        assert!(
+            answer.contains("Pocket-dev")
+                && answer.contains("5 minutes ago")
+                && !answer.contains("Lint"),
+            "{answer}"
+        );
+        assert_eq!(idle.recent(now)["observed_seconds"], 300);
+        assert_eq!(idle.recent(now)["agents"].as_array().unwrap().len(), 2);
+        assert!(!idle.response(&q, now + WINDOW).contains("Pocket-dev"));
+        let mut other = example(false);
+        other.agents[0].host = "other".into();
+        other.observe(Some(&old), now);
+        assert!(other.agents[0].last_working.is_none());
+        let mut duplicate = example(false);
+        duplicate.agents.push(example(false).agents.remove(0));
+        duplicate.observe(Some(&old), now);
+        assert!(duplicate.agents[0].last_working.is_none());
+        let f = Feed::default();
+        *f.0.write().unwrap() = Some((now - TTL, old));
+        f.publish(example(false)).unwrap();
+        assert!(!f.view()["recent"].to_string().contains("Pocket-dev"));
+        assert_eq!(f.view()["recent"]["observed_seconds"], 0);
     }
 }
