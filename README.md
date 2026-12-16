@@ -4,7 +4,7 @@ A personal assistant with a Rust daemon, a command line client and a stdio MCP
 server. All three ship in one executable. The daemon owns the SQLite store and
 talks to an OpenAI-compatible chat server. It supports Whisper, Kokoro and
 [web search through SearXNG](#web-search). Start a thread from the CLI and continue it from an MCP client or
-any device that can send HTTPS requests.
+another HTTPS client using the same identity.
 
 The [CoreS3 companion](firmware/cores3/README.md) is a standalone Wi-Fi client.
 Hold the touchscreen to speak, release to ask and tap once to stop a pending
@@ -21,6 +21,7 @@ preview its voice, adjust the volume or install a
 
 ```sh
 familiar status
+familiar agents
 familiar ask 'What notes are in C major seven?'
 familiar ask -c CONVERSATION_UUID 'Transpose that chord up one whole step.'
 familiar list
@@ -54,8 +55,7 @@ certificate as its only trust anchor and checks the URL's hostname or IP.
 This setting affects only the Familiar CLI and MCP client. The daemon's
 connections to model, search and audio providers use the schemes in their own URLs.
 
-Keep Familiar private and use HTTPS across the network. A bearer token grants
-access to the entire personal store. Plain HTTP exposes tokens, text and audio
+Keep Familiar private and use HTTPS across the network. Protect each bearer token as a credential. Plain HTTP exposes tokens, text and audio
 to anyone able to observe the connection. Prompts and answers persist in SQLite.
 The daemon processes audio in memory. Providers may have their own logging policies.
 
@@ -78,6 +78,7 @@ daemon or open another port.
 | Tool | Arguments | Effect |
 | --- | --- | --- |
 | `familiar_status` | none | Reports the version, model, timezone and configured search and audio providers |
+| `familiar_agents` | none | Reads current agent states, attention flags and a short briefing |
 | `familiar_conversations` | none | Lists up to 50 recent threads with counts and Unix timestamps |
 | `familiar_history` | `conversation_id` | Reads the last 50 exchanges in chronological order |
 | `familiar_ask` | `text`, optional `conversation_id`, `request_id` | Sends a prompt and saves a complete exchange |
@@ -126,6 +127,99 @@ on loopback, and requires a token file. Keep the database directory private.
 Omit either speech provider to disable that path. Set `FAMILIAR_MODEL` to override
 `qwen4-35b-a3b-avalon` or `FAMILIAR_VOICE` to override `af_heart`.
 See `familiar serve --help` for flags.
+
+## Device access
+
+The original token keeps its existing conversations, search and speech
+access. It can also read agent status. To grant a shared speaker its own
+identity, set `FAMILIAR_DEVICES_FILE` or pass `serve --devices-file PATH`.
+This optional file is read once at startup. Changes require a restart.
+
+For example, create two independent random tokens and a private registry
+outside the repository. The last command refuses to overwrite an existing
+registry. On separate machines, transfer only the required files privately.
+
+```sh
+umask 077
+mkdir -p "$HOME/.config/familiar"
+cd "$HOME/.config/familiar"
+familiar init --token-file cores3.token
+familiar init --token-file side2-publisher.token
+python3 - <<'PY'
+import json
+from pathlib import Path
+devices = []
+for name, scopes in [
+    ("cores3", ["chat", "search", "agents"]),
+    ("side2-publisher", ["publish"]),
+]:
+    token = Path(name + ".token").read_text().strip()
+    devices.append({"identity": {"id": name, "scopes": scopes}, "token": token})
+with open("devices.json", "x") as out:
+    json.dump(devices, out)
+PY
+```
+
+Keep `devices.json` mode 0600 on the server, away from arguments, logs,
+source control and deployment manifests. Use stable, unique IDs of 1–48
+ASCII letters, digits, underscores or hyphens. The ID `owner` is reserved.
+Rotating a token with the same ID preserves that history. Reusing an ID
+for a different device would give it that identity's context.
+
+| Scope | Access |
+| --- | --- |
+| `chat` | Own turns and follow-ups, audio, voice sockets and signed firmware |
+| `search` | Web lookup during chat, requires `chat` |
+| `history` | List and read this identity's stored conversations |
+| `agents` | Read the shared status view and ask about it in chat |
+| `publish` | Replace the status snapshot only, incompatible with every other scope |
+
+Each identity has its own conversation IDs and retry keys. The speaker
+example can continue its own conversations without listing or downloading
+history. Server administrators can still read the SQLite database.
+
+## Agent status
+
+Use `familiar agents`, the `familiar_agents` MCP tool or `GET /v1/agents`.
+Check `fresh` before reporting activity. Ask “Does anyone need my input?”,
+“How are my agents doing?” or “How is the Orchid agent doing?”.
+Recognized questions use local word and label matching. They do not invoke
+a model or web search. A partial match is identified as such. Other phrasing
+can go to normal chat, so use the dedicated endpoint for sensitive queries.
+A spoken or typed status exchange is saved in its conversation and excluded
+from future model prompts. Reading the endpoint and tapping the envelope
+create no turns. There are no agent control operations.
+
+The [Side2 daemon](https://github.com/esko997/side2) can send its built-in
+read-only activity view directly to Familiar. Configure the daemon with
+`SIDE2_ACTIVITY=1`, `SIDE2_ACTIVITY_URL` set to the full HTTPS
+`/v1/agents` endpoint, `SIDE2_ACTIVITY_TOKEN_FILE` pointing to the
+publish-only token and `SIDE2_ACTIVITY_CA_FILE` pointing to the trusted
+PEM. Use the daemon that already sees the desired personal workspaces and
+peers. Everyone with the agents scope sees the same labels. Keep sensitive
+material out of workspace, tab and pane names.
+
+The daemon sends one complete snapshot every ten seconds by authenticated
+`PUT /v1/agents`. A successful replacement returns 204. Only the last
+snapshot is served, and only for 30 seconds. The service starts empty.
+An unavailable feed cannot establish that no one needs attention.
+An offline peer contributes to the offline count only.
+
+```json
+{
+  "hosts": ["desktop"],
+  "offline": 1,
+  "agents": [
+    {"host": "desktop", "project": "Orchid", "task": "build", "state": "blocked", "needs_input": true}
+  ]
+}
+```
+
+States are `working`, `idle`, `blocked` or `unknown`. The input flag
+reflects a pending prompt or a blocked agent. Each snapshot supports up to
+64 unique hosts and 256 agents. The service rejects unknown fields.
+`GET /v1/agents/attention` returns `pending`, `clear` or `unavailable` as
+plain text. `GET /v1/agents/briefing` returns just the JSON briefing.
 
 ## Web search
 

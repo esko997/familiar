@@ -27,3 +27,4 @@ __pycache__/
 
 /firmware/cores3/src/ota_key.h
 *.ota
+devices.json

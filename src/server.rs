@@ -1,5 +1,10 @@
 mod dialog;
 use crate::{AUDIO_LIMIT, Ask, Serve, Turn, http, spoken, store, upstream::Providers};
+use crate::{
+    access::{Access, Identity, Scope},
+    agents::{Feed, Snapshot},
+};
+use axum::{Extension, extract::MatchedPath, http::Method};
 use axum::{
     Json, Router,
     body::Bytes,
@@ -13,12 +18,13 @@ use axum_server::tls_rustls::{RustlsConfig, from_tcp_rustls};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
-use subtle::ConstantTimeEq;
+
 use tokio::sync::Semaphore;
 
 #[derive(Debug)]
 pub enum Failure {
     BadInput,
+    Forbidden,
     NotFound,
     NoFirmware,
     Conflict,
@@ -48,6 +54,7 @@ impl IntoResponse for Failure {
     fn into_response(self) -> Response {
         use Failure::*;
         let (status, message) = match self {
+            Forbidden => (StatusCode::FORBIDDEN, "permission denied"),
             BadInput => (StatusCode::BAD_REQUEST, "invalid input"),
             NoFirmware => (StatusCode::NOT_FOUND, "no firmware available"),
             NotFound => (StatusCode::NOT_FOUND, "conversation not found"),
@@ -66,6 +73,7 @@ impl IntoResponse for Failure {
 }
 
 struct App {
+    agents: Feed,
     db: sqlx::SqlitePool,
     upstream: Providers,
     turns: Semaphore,
@@ -76,21 +84,46 @@ struct App {
 }
 type Shared = Arc<App>;
 
-async fn auth(State(secret): State<Arc<String>>, request: Request, next: Next) -> Response {
+async fn auth(
+    State(access): State<Arc<Access>>,
+    path: MatchedPath,
+    mut request: Request,
+    next: Next,
+) -> Response {
     let supplied = request
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|s| s.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))
         .unwrap_or("");
-    if !bool::from(secret.as_bytes().ct_eq(supplied.as_bytes())) {
+    let Some(client) = access.identify(supplied) else {
         return (
             StatusCode::UNAUTHORIZED,
             [(header::WWW_AUTHENTICATE, "Bearer")],
             Json(json!({"error":"unauthorized"})),
         )
             .into_response();
+    };
+    use Scope::*;
+    let allowed = match path.as_str() {
+        "/v1/agents" if request.method() == Method::PUT => client.can(Publish),
+        "/v1/agents" | "/v1/agents/attention" | "/v1/agents/briefing" => client.can(Agents),
+        "/v1/status" => !client.can(Publish),
+        "/v1/conversations" | "/v1/conversations/{id}" => client.can(History),
+        "/v1/turns"
+        | "/v1/turns/spoken"
+        | "/v1/audio/listen"
+        | "/v1/audio/dialog"
+        | "/v1/audio/speech"
+        | "/v1/audio/transcriptions"
+        | "/v1/firmware/cores3"
+        | "/v1/firmware/cores3/image" => client.can(Chat),
+        _ => false,
+    };
+    if !allowed {
+        return Failure::Forbidden.into_response();
     }
+    request.extensions_mut().insert(client);
     let mut r = next.run(request).await;
     r.headers_mut().insert(
         header::CACHE_CONTROL,
@@ -99,7 +132,24 @@ async fn auth(State(secret): State<Arc<String>>, request: Request, next: Next) -
     r
 }
 
-async fn status(State(app): State<Shared>) -> Json<Value> {
+async fn publish(State(app): State<Shared>, Json(snapshot): Json<Snapshot>) -> Result<StatusCode> {
+    app.agents.publish(snapshot)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn agents(State(app): State<Shared>) -> Json<Value> {
+    Json(app.agents.view())
+}
+async fn attention(State(app): State<Shared>) -> &'static str {
+    match app.agents.attention() {
+        Some(0) => "clear",
+        Some(_) => "pending",
+        None => "unavailable",
+    }
+}
+async fn briefing(State(app): State<Shared>) -> Json<Value> {
+    Json(json!({"briefing":app.agents.view()["briefing"]}))
+}
+async fn status(State(app): State<Shared>, Extension(client): Extension<Identity>) -> Json<Value> {
     let c = &app.upstream.config;
     let mut voices = crate::upstream::VOICES.to_vec();
     if app.upstream.quick.is_some() {
@@ -107,7 +157,8 @@ async fn status(State(app): State<Shared>) -> Json<Value> {
     }
     Json(
         json!({"name":"Familiar","voice_choices":voices,"live_captions":app.captions.is_some(),"voice_dialog":app.captions.is_some() && c.stt.is_some() && c.tts.is_some(),"quick_voice":app.upstream.quick.is_some(),"version":env!("CARGO_PKG_VERSION"),"model":c.model,
-        "search_configured":app.upstream.search_url.is_some(),"timezone":c.timezone,
+        "device":client.id!="owner","agents_read":client.can(Scope::Agents),
+        "search_configured":client.can(Scope::Search) && app.upstream.search_url.is_some(),"timezone":c.timezone,
         "spoken_turns":c.tts.is_some(), "transcription_configured":c.stt.is_some(),"speech_configured":c.tts.is_some()}),
     )
 }
@@ -168,17 +219,35 @@ async fn ready(State(app): State<Shared>) -> Result<StatusCode> {
         .await?;
     Ok(StatusCode::OK)
 }
-async fn list(State(app): State<Shared>) -> Result<Json<Value>> {
-    Ok(Json(store::conversations(&app.db).await?))
+async fn list(
+    State(app): State<Shared>,
+    Extension(client): Extension<Identity>,
+) -> Result<Json<Value>> {
+    Ok(Json(
+        store::conversations(&app.db, &client.id, client.can(Scope::Agents)).await?,
+    ))
 }
-async fn history(State(app): State<Shared>, Path(id): Path<String>) -> Result<Json<Value>> {
-    let turns = store::history(&app.db, &id, 50).await?;
+async fn history(
+    State(app): State<Shared>,
+    Extension(client): Extension<Identity>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    let turns = store::history(&app.db, &client.id, client.can(Scope::Agents), &id, 50).await?;
     Ok(Json(json!({"conversation_id":id,"turns":turns})))
 }
-async fn ask(State(app): State<Shared>, Json(input): Json<Ask>) -> Result<Json<Turn>> {
-    turn(&app, input, None).await.map(Json)
+async fn ask(
+    State(app): State<Shared>,
+    Extension(client): Extension<Identity>,
+    Json(input): Json<Ask>,
+) -> Result<Json<Turn>> {
+    turn(&app, &client, input, None).await.map(Json)
 }
-async fn turn(app: &App, input: Ask, opening: Option<spoken::Opening>) -> Result<Turn> {
+async fn turn(
+    app: &App,
+    client: &Identity,
+    input: Ask,
+    opening: Option<spoken::Opening>,
+) -> Result<Turn> {
     if input.text.trim().is_empty()
         || input.text.len() > 8192
         || input
@@ -194,20 +263,33 @@ async fn turn(app: &App, input: Ask, opening: Option<spoken::Opening>) -> Result
     }
     // One model slot, no unbounded queue or overlapping updates to the same thread.
     let _permit = app.turns.try_acquire().map_err(|_| Failure::Busy)?;
-    if let Some(cached) = store::replay(&app.db, &input).await? {
+    let agents = client.can(Scope::Agents);
+    if let Some(cached) = store::replay(&app.db, &client.id, agents, &input).await? {
         return Ok(cached);
     }
-    let history = match &input.conversation_id {
-        Some(id) => store::history(&app.db, id, 8).await?,
+    let mut history = match &input.conversation_id {
+        Some(id) => store::history(&app.db, &client.id, agents, id, 8).await?,
         None => vec![],
     };
+    let previous = history
+        .last()
+        .filter(|t| t["agent_status"] == true)
+        .and_then(|t| t["user"].as_str());
+    if let Some(answer) = app.agents.answer(&input.text, previous, agents) {
+        if !agents {
+            return Err(Failure::Forbidden);
+        }
+        return store::create(&app.db, &client.id, true, input, answer, vec![]).await;
+    }
+    history.retain(|t| t["agent_status"] != true);
     let (answer, sources) = tokio::time::timeout(
         std::time::Duration::from_secs(app.upstream.config.timeout),
-        app.upstream.chat(history, &input.text, opening),
+        app.upstream
+            .chat(history, client.can(Scope::Search), &input.text, opening),
     )
     .await
     .map_err(|_| Failure::Timeout)??;
-    store::create(&app.db, input, answer, sources).await
+    store::create(&app.db, &client.id, false, input, answer, sources).await
 }
 
 #[derive(Deserialize)]
@@ -230,6 +312,7 @@ fn check_voice(app: &App, voice: &str) -> Result<()> {
 
 async fn spoken_turn(
     State(app): State<Shared>,
+    Extension(client): Extension<Identity>,
     Query(v): Query<Voice>,
     Json(input): Json<Ask>,
 ) -> Result<Response> {
@@ -245,7 +328,7 @@ async fn spoken_turn(
         let wave = app.upstream.synthesize(&line, Some(&v.voice)).await.ok();
         Ok(Some((line, wave)))
     };
-    let (answer, preview) = tokio::try_join!(turn(&app, input, Some(tx)), early)?;
+    let (answer, preview) = tokio::try_join!(turn(&app, &client, input, Some(tx)), early)?;
     let text = spoken::passage(&answer.text);
     let cut = spoken::split(&text);
     let wave = match preview {
@@ -287,18 +370,21 @@ async fn transcribe(State(app): State<Shared>, audio: Bytes) -> Result<Json<Valu
 
 async fn listen(
     State(app): State<Shared>,
+    Extension(client): Extension<Identity>,
     upgrade: axum::extract::WebSocketUpgrade,
 ) -> Result<Response> {
-    socket_route(app, upgrade, false)
+    socket_route(app, client, upgrade, false)
 }
 async fn dialog_turn(
     State(app): State<Shared>,
+    Extension(client): Extension<Identity>,
     upgrade: axum::extract::WebSocketUpgrade,
 ) -> Result<Response> {
-    socket_route(app, upgrade, true)
+    socket_route(app, client, upgrade, true)
 }
 fn socket_route(
     app: Shared,
+    client: Identity,
     upgrade: axum::extract::WebSocketUpgrade,
     interactive: bool,
 ) -> Result<Response> {
@@ -343,7 +429,7 @@ fn socket_route(
                     return;
                 }
                 if interactive {
-                    dialog::run(socket, app, text.to_owned()).await;
+                    dialog::run(socket, app, client, text.to_owned()).await;
                 }
             }
         }))
@@ -354,6 +440,7 @@ async fn shutdown() {
     tokio::select! {_=term.recv()=>{},_=tokio::signal::ctrl_c()=>{}}
 }
 pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
+    let access = Access::load(secret, config.devices_file.as_deref())?;
     let tls = match (&config.tls_cert, &config.tls_key) {
         (Some(cert), Some(key)) => Some(RustlsConfig::from_pem_file(cert, key).await?),
         (None, None) => None,
@@ -393,6 +480,7 @@ pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
         (None, None, None)
     };
     let app = Arc::new(App {
+        agents: Feed::default(),
         captions,
         capture: Semaphore::new(1),
         db: db.clone(),
@@ -416,6 +504,14 @@ pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
         .route("/v1/conversations", get(list))
         .route("/v1/conversations/{id}", get(history))
         .route("/v1/status", get(status))
+        .route(
+            "/v1/agents",
+            get(agents)
+                .put(publish)
+                .layer(DefaultBodyLimit::max(128 * 1024)),
+        )
+        .route("/v1/agents/attention", get(attention))
+        .route("/v1/agents/briefing", get(briefing))
         .route("/v1/firmware/cores3", get(firmware_header))
         .route("/v1/firmware/cores3/image", get(firmware_image))
         .route("/v1/audio/speech", post(speak))
@@ -424,7 +520,7 @@ pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
             "/v1/audio/transcriptions",
             post(transcribe).layer(DefaultBodyLimit::max(AUDIO_LIMIT)),
         )
-        .route_layer(middleware::from_fn_with_state(Arc::new(secret), auth))
+        .route_layer(middleware::from_fn_with_state(Arc::new(access), auth))
         .route("/health", get(|| async { "ok" }))
         .route("/ready", get(ready))
         .with_state(app);

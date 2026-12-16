@@ -15,3 +15,12 @@ CREATE TABLE IF NOT EXISTS turn_sources (
     turn_id TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
     payload TEXT NOT NULL
 );
+
+-- Legacy request keys remain in turns. Each additional client has its own
+-- namespace, including when a retry key collides with a pre-upgrade key.
+CREATE TABLE IF NOT EXISTS device_requests (
+    owner TEXT NOT NULL,
+    request_key TEXT NOT NULL,
+    turn_id TEXT NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+    PRIMARY KEY (owner, request_key)
+);

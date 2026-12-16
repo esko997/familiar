@@ -15,6 +15,7 @@ enum class Job {
   Voice,
   Stream,
   Demo,
+  Briefing,
   Bench,
   Legacy,
   Story,
@@ -40,6 +41,11 @@ extern audio::Clip clip;
 extern StopLatch stopLatch;
 extern Capture capture;
 extern std::atomic<bool> liveCaptions, quickVoice;
+extern std::atomic<bool> scopedDevice, agentsRead;
+extern std::atomic<uint32_t> attentionAt;
+extern TaskHandle_t attentionWorker;
+void attentionTask(void *);
+bool changeToken(const char *token);
 extern QueueHandle_t requests, updates;
 void serviceTask(void *);
 bool loadSettings();

@@ -15,6 +15,9 @@ StopLatch stopLatch;
 Capture capture;
 std::atomic<bool> liveCaptions{false}, quickVoice{false};
 QueueHandle_t requests, updates;
+std::atomic<bool> scopedDevice{false}, agentsRead{false};
+std::atomic<uint32_t> attentionAt{0};
+TaskHandle_t attentionWorker = nullptr;
 
 namespace {
 char conversation[37]{};
@@ -202,6 +205,63 @@ struct VoiceRadio {
   ~VoiceRadio() { WiFi.setSleep(original); }
 };
 
+void playAnswer(String &answer, const Request &req, const Profile &profile,
+                uint8_t *tail, bool combined, JsonDocument &doc, int got,
+                size_t offset) {
+  if (!req.choice.volume || answer.isEmpty() || stopLatch.cancelled()) {
+    sendUpdate(Mode::Answer,
+               answer.isEmpty() ? "No spoken reply" : answer.c_str(), true);
+    return;
+  }
+  size_t cut = 0;
+  if (combined) {
+    cut = doc["opening_bytes"] | size_t(0);
+    if (!spoken::validCut(answer.c_str(), answer.length(), cut) ||
+        !audio::parse(sound + offset, got - offset, clip)) {
+      sendUpdate(Mode::Answer, answer.c_str(), true);
+      return;
+    }
+    if (cut == answer.length())
+      cut = 0;
+  } else if (tail)
+    cut = speechBreak(answer.c_str(), answer.length());
+  sendUpdate(Mode::Answer, answer.c_str());
+  String first = cut ? answer.substring(0, cut) : answer;
+  if (!combined && !speak(first.c_str(), profile)) {
+    sendUpdate(Mode::Answer, answer.c_str(), true);
+    return;
+  }
+  sendUpdate(Mode::Speaking, first.c_str(), !cut, clip);
+  if (!cut)
+    return;
+  // Keep each queued WAV in its own aligned region of the tail buffer.
+  // No memory is recycled until playback or cancellation completes.
+  size_t used = 0;
+  String rest = answer.substring(cut + 1);
+  rest.trim();
+  for (unsigned i = 0; i < 5; ++i) {
+    size_t len = combined && i < 4
+                     ? spoken::nextClip(rest.c_str(), rest.length())
+                     : rest.length();
+    String line = rest.substring(0, len);
+    audio::Clip segment;
+    if (stopLatch.cancelled() || used >= audio::capacity ||
+        !speak(line.c_str(), profile, tail + used, segment,
+               audio::capacity - used)) {
+      sendUpdate(Mode::Answer, answer.c_str(), true);
+      return;
+    }
+    const auto *end =
+        reinterpret_cast<const uint8_t *>(segment.pcm + segment.count);
+    used = (size_t(end - tail) + 3) & ~size_t(3);
+    rest.remove(0, len);
+    rest.trim();
+    sendUpdate(Mode::Speaking, line.c_str(), rest.isEmpty(), segment);
+    if (rest.isEmpty())
+      return;
+  }
+}
+
 void process(Request req) {
   StaticJsonDocument<1024> doc;
   if (req.job == Job::FirmwareCheck) {
@@ -254,6 +314,8 @@ void process(Request req) {
       fail("Check voice services");
       return;
     }
+    scopedDevice.store(doc["device"] | false);
+    agentsRead.store(doc["agents_read"] | false);
     fastVoice = doc["spoken_turns"] | false;
     voiceDialog = doc["voice_dialog"] | false;
     liveCaptions.store(doc["live_captions"] | false);
@@ -272,6 +334,21 @@ void process(Request req) {
     return;
   }
   VoiceRadio radio;
+  static uint8_t *tail = nullptr;
+  if (req.choice.volume && !tail)
+    tail = static_cast<uint8_t *>(ps_malloc(audio::capacity));
+  if (req.job == Job::Briefing) {
+    int got = call("/v1/agents/briefing");
+    if (!got || deserializeJson(doc, jsonBuffer, got) ||
+        !doc["briefing"].is<const char *>()) {
+      attentionAt.store(0);
+      sendUpdate(Mode::Answer, "Status unavailable", true);
+      return;
+    }
+    String answer = passage(doc["briefing"].as<const char *>());
+    playAnswer(answer, req, profile, tail, false, doc, got, 0);
+    return;
+  }
   String transcript;
   const char *prompt = nullptr;
   const bool test =
@@ -358,9 +435,6 @@ void process(Request req) {
     question["conversation_id"] = (const char *)conversation;
   // A capability check keeps mute and older deployments on the JSON route.
   // Never retry an uncertain turn on a second route (it might be saved).
-  static uint8_t *tail = nullptr;
-  if (req.choice.volume && !tail)
-    tail = static_cast<uint8_t *>(ps_malloc(audio::capacity));
   bool combined = fastVoice && req.choice.volume && tail;
   String route = "/v1/turns";
   if (combined) {
@@ -385,60 +459,51 @@ void process(Request req) {
     copyField(conversation, doc["conversation_id"].as<const char *>());
   String answer = combined ? String(doc["text"].as<const char *>())
                            : passage(doc["text"].as<const char *>());
-  if (!req.choice.volume || answer.isEmpty() || stopLatch.cancelled()) {
-    sendUpdate(Mode::Answer,
-               answer.isEmpty() ? "No spoken reply" : answer.c_str(), true);
-    return;
-  }
-  size_t cut = 0;
-  if (combined) {
-    cut = doc["opening_bytes"] | size_t(0);
-    if (!spoken::validCut(answer.c_str(), answer.length(), cut) ||
-        !audio::parse(sound + offset, got - offset, clip)) {
-      sendUpdate(Mode::Answer, answer.c_str(), true);
-      return;
-    }
-    if (cut == answer.length())
-      cut = 0;
-  } else if (tail)
-    cut = speechBreak(answer.c_str(), answer.length());
-  sendUpdate(Mode::Answer, answer.c_str());
-  String first = cut ? answer.substring(0, cut) : answer;
-  if (!combined && !speak(first.c_str(), profile)) {
-    sendUpdate(Mode::Answer, answer.c_str(), true);
-    return;
-  }
-  sendUpdate(Mode::Speaking, first.c_str(), !cut, clip);
-  if (!cut)
-    return;
-  // Keep each queued WAV in its own aligned region of the tail buffer.
-  // No memory is recycled until playback or cancellation completes.
-  size_t used = 0;
-  String rest = answer.substring(cut + 1);
-  rest.trim();
-  for (unsigned i = 0; i < 5; ++i) {
-    size_t len = combined && i < 4
-                     ? spoken::nextClip(rest.c_str(), rest.length())
-                     : rest.length();
-    String line = rest.substring(0, len);
-    audio::Clip segment;
-    if (stopLatch.cancelled() || used >= audio::capacity ||
-        !speak(line.c_str(), profile, tail + used, segment,
-               audio::capacity - used)) {
-      sendUpdate(Mode::Answer, answer.c_str(), true);
-      return;
-    }
-    const auto *end =
-        reinterpret_cast<const uint8_t *>(segment.pcm + segment.count);
-    used = (size_t(end - tail) + 3) & ~size_t(3);
-    rest.remove(0, len);
-    rest.trim();
-    sendUpdate(Mode::Speaking, line.c_str(), rest.isEmpty(), segment);
-    if (rest.isEmpty())
-      return;
-  }
+  playAnswer(answer, req, profile, tail, combined, doc, got, offset);
 }
 } // namespace
+
+// Short independent HTTPS read. Never touch the speech buffers or mark the
+// device busy. A delayed or failed poll must not light the panel or play sound.
+void attentionTask(void *) {
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    Transport tls;
+    tls.setHandshakeTimeout(3);
+    HTTPClient http;
+    const uint32_t started = millis();
+    bool pending = false;
+    if (WiFi.isConnected() && http.begin(tls, settings.address, settings.port,
+                                         "/v1/agents/attention", true)) {
+      http.setReuse(false);
+      http.setConnectTimeout(2500);
+      http.setTimeout(2500);
+      http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
+      http.addHeader("Authorization", String("Bearer ") + settings.token);
+      pending = http.GET() == 200 && http.getSize() == 7 &&
+                http.getString() == "pending";
+      http.end();
+    }
+    attentionAt.store(pending ? started : 0);
+  }
+}
+
+bool changeToken(const char *token) {
+  if (strlen(token) < 32 || strlen(token) >= sizeof(settings.token))
+    return false;
+  for (const char *p = token; *p; ++p)
+    if (*p < '!' || *p > '~')
+      return false;
+  Settings next = settings;
+  memset(next.token, 0, sizeof(next.token));
+  strcpy(next.token, token);
+  Preferences prefs;
+  if (!prefs.begin("familiar", false))
+    return false;
+  bool saved = prefs.putBytes("settings", &next, sizeof(next)) == sizeof(next);
+  prefs.end();
+  return saved;
+}
 
 bool loadSettings() {
   Preferences prefs;

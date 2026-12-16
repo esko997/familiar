@@ -8,7 +8,7 @@ model calls and speech.
 
 ## Use it
 
-1. Wait for **READY**. Hold anywhere on the touchscreen until
+1. Wait for **READY**. Hold the companion until
    **MIC ON** appears. Speak, then lift your finger. Recording stops
    automatically at 15 seconds.
 2. Watch the transcript while Familiar thinks. The board shows a short
@@ -17,6 +17,17 @@ model calls and speech.
    450 ms of a stop tap are ignored so they won't open Settings.
 3. Hold again to continue the conversation. A short tap wakes the companion
    or makes it wave. Hold to speak directly from a dark screen.
+
+### Silent envelope
+
+With [agent access](../../README.md#agent-status), the CoreS3 checks for
+pending input every 12 seconds while awake and idle. A gold envelope in
+the top right replaces MIC OFF when an agent is waiting. It never wakes
+the screen or plays a sound by itself. Tap the envelope for a fresh
+briefing in the selected voice. Mute gives you captions only. Tap once
+to stop playback. The envelope clears when the next check sees no pending
+input or the feed expires. Listening and settings remain available elsewhere
+on the display. A briefing never answers or dismisses an agent prompt.
 
 ### Battery and standby
 
@@ -33,7 +44,7 @@ works if the motion sensor is unavailable. Settings, updates, recording
 and active responses keep the display awake.
 
 The board keeps its active conversation ID in RAM. Restart to start a new
-thread. Use `familiar list` and `familiar history ID` to see the full exchanges.
+thread. A client with the same identity and history scope can read those exchanges.
 The microphone is active only during a physical hold. The camera is unused.
 With live captions enabled, microphone audio travels to Familiar during the
 hold over authenticated WSS. The companion nods when new words appear.
@@ -139,11 +150,23 @@ in `info`. Repeat setup after a certificate change, loss of clock time or
 network change. A tap retries a failed connection.
 
 **Treat the board as a trusted device.** Credentials persist in unencrypted
-NVS and may be recovered by someone with physical access. The token grants
-access to the entire Familiar store. Installing new firmware can leave NVS
+NVS and may be recovered by someone with physical access. Use a
+[device token](../../README.md#device-access) with chat and optional search
+and agents scopes. Old credentials may remain recoverable after a token
+change. Installing new firmware can leave NVS
 intact. Rotate credentials if the device is lost and securely wipe the board
 before passing it on. Never commit flash dumps, transcripts or private
 screenshots. The firmware build and serial status output contain no credentials.
+
+To replace just the service credential on a configured 0.9 board, wait
+for idle and run the command below. This preserves Wi-Fi and TLS settings.
+The board reboots. Check for `device=1` and `verified=1` in USB info.
+`agents=1` means permission to read status. `envelope=1` means an active
+indicator. The USB `briefing` command tests playback even with no envelope.
+
+```sh
+python tools/device.py --port "$FAMILIAR_PORT" token --token-file "$HOME/.config/familiar/cores3.token"
+```
 
 ## USB checks
 

@@ -1,6 +1,6 @@
 //! One authenticated socket per hold. Only a command following the final
 //! transcript starts a turn. Dropping the socket cancels outstanding work.
-use super::{App, Failure, Result, Shared, turn};
+use super::{App, Failure, Identity, Result, Shared, turn};
 use crate::{Ask, spoken};
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt, stream::SplitSink};
@@ -19,7 +19,7 @@ struct Speak {
     request_id: Option<String>,
 }
 
-pub(super) async fn run(socket: WebSocket, app: Shared, text: String) {
+pub(super) async fn run(socket: WebSocket, app: Shared, client: Identity, text: String) {
     let (mut out, mut input) = socket.split();
     let Ok(Some(Ok(Message::Text(cmd)))) = timeout(Duration::from_secs(5), input.next()).await
     else {
@@ -36,7 +36,7 @@ pub(super) async fn run(socket: WebSocket, app: Shared, text: String) {
     let result = tokio::select! {
         biased;
         _ = disconnected => return,
-        value = timeout(Duration::from_secs(90), reply(&app, &mut out, cmd, text)) => value,
+        value = timeout(Duration::from_secs(90), reply(&app,&client, &mut out, cmd, text)) => value,
     };
     if !matches!(result, Ok(Ok(()))) {
         let _ = send(&mut out, Message::Text("E".into())).await;
@@ -119,7 +119,13 @@ impl Playback<'_> {
     }
 }
 
-async fn reply(app: &App, out: &mut Sender, cmd: Speak, text: String) -> Result<()> {
+async fn reply(
+    app: &App,
+    client: &Identity,
+    out: &mut Sender,
+    cmd: Speak,
+    text: String,
+) -> Result<()> {
     super::check_voice(app, &cmd.voice)?;
     let _permit = app.speech.try_acquire().map_err(|_| Failure::Busy)?;
     let ask = Ask {
@@ -143,7 +149,7 @@ async fn reply(app: &App, out: &mut Sender, cmd: Speak, text: String) -> Result<
     };
     // A complete opening sentence can be audible before the model finishes.
     // Only turn() commits history, and only after successful model completion.
-    let (answer, early) = tokio::try_join!(turn(app, ask, Some(tx)), opening)?;
+    let (answer, early) = tokio::try_join!(turn(app, client, ask, Some(tx)), opening)?;
     let text = spoken::passage(&answer.text);
     let meta = json!({"text":text,"conversation_id":answer.conversation_id});
     send(playback.out, Message::Text(format!("A{meta}").into())).await?;

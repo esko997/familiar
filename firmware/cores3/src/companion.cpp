@@ -254,7 +254,7 @@ void Companion::caption(const String &text, uint32_t age) {
 }
 void Companion::render(Mode mode, uint32_t age, const String &text, float level,
                        bool online, uint8_t index, bool canStop,
-                       const Battery &battery) {
+                       const Battery &battery, bool envelope) {
   float t = millis() * .001f;
   uint32_t since = millis() - heardAt;
   nod = mode == Mode::Listening && heardAt && since < 390
@@ -294,7 +294,15 @@ void Companion::render(Mode mode, uint32_t age, const String &text, float level,
   String info = canStop ? "TAP TO STOP" : "MIC OFF";
   if (live)
     info = "MIC ON  " + String(age / 1000) + " / 15s";
-  image.drawString(info, 285, 14);
+  if (envelope) {
+    image.fillRoundRect(244, 4, 37, 23, 4, rgb(gold));
+    image.drawLine(245, 6, 262, 18, rgb(shade));
+    image.drawLine(262, 18, 279, 6, rgb(shade));
+    image.drawLine(245, 25, 256, 15, rgb(shade));
+    image.drawLine(279, 25, 268, 15, rgb(shade));
+    image.fillCircle(280, 6, 5, rgb(orange));
+  } else
+    image.drawString(info, 285, 14);
   for (int i = 0; i < 3; i++)
     image.fillRect(293 + i * 6, 17 - i * 4, 4, 4 + i * 4,
                    rgb(online ? aqua : shade));

@@ -91,6 +91,7 @@ def main():
         "tap",
         "doze",
         "demo",
+        "briefing",
         "settings",
         "bench",
         "legacy",
@@ -107,6 +108,8 @@ def main():
     pick.add_argument("y", type=int)
     screen = actions.add_parser("screen")
     screen.add_argument("file", type=Path)
+    change = actions.add_parser("token", help="Replace just the service credential")
+    change.add_argument("--token-file", required=True, type=Path)
     setup = actions.add_parser("setup")
     setup.add_argument("--address", required=True, help="Server LAN IPv4 address")
     setup.add_argument(
@@ -131,6 +134,12 @@ def main():
             print(receive(port, b"OK"))
         elif args.action == "screen":
             capture(port, args.file)
+        elif args.action == "token":
+            token = args.token_file.read_bytes().strip()
+            if not (32 <= len(token) <= 256 and all(33 <= b <= 126 for b in token)):
+                raise SystemExit("Invalid bearer token file")
+            port.write(b"token " + token + b"\n")
+            print(receive(port, b"SAVED"))
         elif args.action == "setup":
             configure(
                 port,

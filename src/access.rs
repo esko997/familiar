@@ -1,0 +1,82 @@
+//! The original token retains its history. Additional identities are opt-in,
+//! loaded at startup, and have no implied permission to publish snapshots.
+use anyhow::{Result, ensure};
+use serde::Deserialize;
+use std::{collections::HashSet, path::Path};
+use subtle::ConstantTimeEq;
+
+#[derive(Clone, Copy, Deserialize, Eq, Hash, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    Chat,
+    Search,
+    History,
+    Agents,
+    Publish,
+}
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Identity {
+    pub id: String,
+    scopes: HashSet<Scope>,
+}
+impl Identity {
+    pub fn can(&self, scope: Scope) -> bool {
+        self.scopes.contains(&scope)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    token: String,
+    identity: Identity,
+}
+pub struct Access(Vec<Entry>);
+impl Access {
+    pub fn load(owner: String, file: Option<&Path>) -> Result<Self> {
+        use Scope::*;
+        let mut entries = vec![Entry {
+            token: owner,
+            identity: Identity {
+                id: "owner".into(),
+                scopes: [Chat, Search, History, Agents].into(),
+            },
+        }];
+        if let Some(file) = file {
+            // Never include serde's diagnostic (possibly a secret) in logs.
+            let devices: Vec<Entry> = serde_json::from_slice(&std::fs::read(file)?)
+                .map_err(|_| anyhow::anyhow!("invalid devices file"))?;
+            for entry in devices {
+                let client = &entry.identity;
+                ensure!(
+                    (1..=48).contains(&client.id.len())
+                        && client
+                            .id
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+                        && (32..=256).contains(&entry.token.len())
+                        && entry.token.bytes().all(|b| b.is_ascii_graphic())
+                        && !client.scopes.is_empty()
+                        && (!client.can(Publish) || client.scopes.len() == 1)
+                        && (!client.can(Search) || client.can(Chat))
+                        && entries
+                            .iter()
+                            .all(|e| e.identity.id != client.id && e.token != entry.token),
+                    "invalid or duplicate device"
+                );
+                entries.push(entry);
+            }
+        }
+        Ok(Self(entries))
+    }
+    pub fn identify(&self, token: &str) -> Option<Identity> {
+        let mut found = None;
+        for entry in &self.0 {
+            if bool::from(entry.token.as_bytes().ct_eq(token.as_bytes())) {
+                found = Some(entry.identity.clone());
+            }
+        }
+        found
+    }
+}

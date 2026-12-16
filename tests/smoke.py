@@ -28,16 +28,20 @@ def cli(*args):
     return subprocess.check_output([BIN, *args], env=ENV, timeout=8)
 
 
-def request(path, data=None, *, code=200, token=True):
+def request(path, data=None, *, code=200, token=True, method=None):
     headers = {}
     if token:
-        headers["Authorization"] = (
-            "Bearer " + Path(ENV["FAMILIAR_TOKEN_FILE"]).read_text().strip()
+        headers["Authorization"] = "Bearer " + (
+            token
+            if isinstance(token, str)
+            else Path(ENV["FAMILIAR_TOKEN_FILE"]).read_text().strip()
         )
     if data is not None:
         headers["Content-Type"] = "application/json"
         data = json.dumps(data).encode()
-    req = urllib.request.Request(ENV["FAMILIAR_URL"] + path, data, headers)
+    req = urllib.request.Request(
+        ENV["FAMILIAR_URL"] + path, data, headers, method=method
+    )
     ca = ENV.get("FAMILIAR_CA_CERT")
     ctx = ssl.create_default_context(cafile=ca) if ca else None
     try:
@@ -262,6 +266,7 @@ def mcp_check(first):
             names = {x["name"] for x in rpc("tools/list", {}, 2)["tools"]}
             assert names == {
                 "familiar_ask",
+                "familiar_agents",
                 "familiar_status",
                 "familiar_conversations",
                 "familiar_history",
@@ -276,6 +281,7 @@ def mcp_check(first):
                     out["content"][0]["text"]
                 )
 
+            assert not tool("agents")["fresh"]
             assert tool("status")["name"] == "Familiar"
             assert len(tool("conversations")["conversations"]) == 1
             cid = first["conversation_id"]
@@ -644,6 +650,130 @@ while size := sys.stdin.buffer.read(4):
     print("PASS live captions, auth, GPU fallback, zero side effects and fast speech")
 
 
+def check_devices(folder, base, cid):
+    import secrets
+
+    file = folder / "devices.json"
+    clients = {
+        "speaker": ["chat", "history", "agents"],
+        "other": ["chat", "history"],
+        "viewer": ["agents"],
+        "publisher": ["publish"],
+    }
+    tokens = {key: secrets.token_hex(32) for key in clients}
+
+    def configure():
+        file.write_text(
+            json.dumps(
+                [
+                    {"identity": {"id": key, "scopes": scopes}, "token": tokens[key]}
+                    for key, scopes in clients.items()
+                ]
+            )
+        )
+
+    configure()
+    ENV["FAMILIAR_DEVICES_FILE"] = str(file)
+    ENV["FAMILIAR_SEARXNG_URL"] = base.removesuffix("/v1") + "/search"
+    agents = "/v1/agents"
+    publisher = tokens["publisher"]
+    speaker = tokens["speaker"]
+    other = tokens["other"]
+    viewer = tokens["viewer"]
+    sample = {
+        "hosts": ["workbench"],
+        "offline": 1,
+        "agents": [
+            {
+                "host": "workbench",
+                "project": "Orchid",
+                "task": "init",
+                "state": "blocked",
+                "needs_input": True,
+            }
+        ],
+    }
+    question = {"text": "Does anyone need me?", "request_id": "test-key"}
+    with daemon(base, folder):
+        assert request("/v1/status")["search_configured"]
+        assert not request("/v1/status", token=speaker)["search_configured"]
+        assert request(agents + "/attention") == b"unavailable"
+        for tok in (True, speaker, viewer, other):
+            request(agents, sample, token=tok, method="PUT", code=403)
+        for path in (
+            agents,
+            agents + "/attention",
+            agents + "/briefing",
+            "/v1/conversations",
+            "/v1/firmware/cores3",
+            "/v1/audio/dialog",
+            "/v1/status",
+        ):
+            request(path, token=publisher, code=403)
+        request("/v1/turns", question, token=viewer, code=403)
+        request("/v1/turns", question, token=publisher, code=403)
+        request(agents, token=other, code=403)
+        request(agents + "/attention", token=other, code=403)
+        request(
+            agents,
+            sample | {"detail": "unsafe"},
+            token=publisher,
+            method="PUT",
+            code=422,
+        )
+        bad = sample["agents"][0] | {"task": "/home/unsafe"}
+        request(
+            agents, sample | {"agents": [bad]}, token=publisher, method="PUT", code=400
+        )
+        request(agents, sample, token=publisher, method="PUT", code=204)
+        assert request(agents + "/attention", token=speaker) == b"pending"
+        assert "Orchid" in request(agents + "/briefing", token=viewer)["briefing"]
+        assert json.loads(cli("agents"))["agents"] == sample["agents"]
+        assert not request("/v1/conversations", token=speaker)["conversations"]
+        request("/v1/conversations/" + cid, token=speaker, code=404)
+        request(
+            "/v1/turns", {"text": "hi", "conversation_id": cid}, token=speaker, code=404
+        )
+        count = len(Stub.calls), len(Stub.plans), len(Stub.queries)
+        request("/v1/turns", question, token=other, code=403)
+        answer = request("/v1/turns", question, token=speaker)
+        assert "Orchid" in answer["text"]
+        assert answer == request("/v1/turns", question, token=speaker)
+        thread = answer["conversation_id"]
+        path = "/v1/conversations/" + thread
+        for token in (True, other):
+            request(path, token=token, code=404)
+        assert "Orchid" in str(request(path, token=speaker))
+        spoken = request(
+            "/v1/turns/spoken?voice=af_heart",
+            {"text": "How is the Orchid agent doing?"},
+            token=speaker,
+        )
+        assert b"Orchid" in spoken
+        assert count == (len(Stub.calls), len(Stub.plans), len(Stub.queries))
+        request(
+            "/v1/turns",
+            {"text": "lookup space", "conversation_id": thread},
+            token=speaker,
+        )
+        assert "Orchid" not in str(Stub.calls[-1])
+        assert count[1:] == (len(Stub.plans), len(Stub.queries))
+        request(
+            agents, sample | {"agents": []}, method="PUT", token=publisher, code=204
+        )
+        assert request(agents + "/attention") == b"clear"
+    clients["speaker"].remove("agents")
+    configure()
+    with daemon(base, folder):
+        assert not request(agents)["fresh"]
+        assert "Orchid" not in str(request(path, token=speaker))
+        request("/v1/turns", question, token=speaker, code=403)
+    del ENV["FAMILIAR_DEVICES_FILE"], ENV["FAMILIAR_SEARXNG_URL"]
+    print(
+        "PASS device isolation, scoped search, status privacy, revocation and retry keys"
+    )
+
+
 def check(folder, base, *, tls):
     folder.mkdir()
     Stub.calls.clear()
@@ -742,6 +872,7 @@ def check(folder, base, *, tls):
         check_spoken()
     check_search(base, folder)
     check_listen(base, folder)
+    check_devices(folder, base, cid)
     print(
         f"PASS ({'HTTPS' if tls else 'HTTP'}): auth, limits, retries, failure isolation, MCP/CLI/REST continuity, WAV, cold restore"
     )

@@ -19,21 +19,42 @@ pub async fn open(file: &Path) -> anyhow::Result<SqlitePool> {
         .max_connections(3)
         .connect_with(options)
         .await?;
-    // One row is a complete exchange. Never hold an SQLite transaction during inference.
-    sqlx::raw_sql(include_str!("schema.sql"))
-        .execute(&db)
-        .await?;
+    migrate(&db).await?;
     Ok(db)
 }
 
-pub async fn replay(db: &SqlitePool, ask: &Ask) -> Result<Option<Turn>> {
+async fn migrate(db: &SqlitePool) -> anyhow::Result<()> {
+    let mut tx = db.begin().await?;
+    // One row is a complete exchange. Never hold an SQLite transaction during inference.
+    sqlx::raw_sql(include_str!("schema.sql"))
+        .execute(&mut *tx)
+        .await?;
+    let cols: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('turns')")
+        .fetch_all(&mut *tx)
+        .await?;
+    if !cols.iter().any(|col| col == "owner") {
+        sqlx::raw_sql(
+            "ALTER TABLE turns ADD COLUMN owner TEXT NOT NULL DEFAULT 'owner';
+            ALTER TABLE turns ADD COLUMN is_status INTEGER NOT NULL DEFAULT 0;
+            CREATE INDEX turns_owner ON turns(owner,seq);",
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn replay(db: &SqlitePool, owner: &str, agents: bool, ask: &Ask) -> Result<Option<Turn>> {
     let Some(key) = ask.request_id.as_ref() else {
         return Ok(None);
     };
     let row: Option<(String, String, String, String, bool)> = sqlx::query_as(
-        "SELECT thread, id, prompt, answer, starts_thread FROM turns WHERE request_key = ?",
+        "SELECT thread, id, prompt, answer, starts_thread FROM turns
+        WHERE owner=? AND (is_status=0 OR ?) AND
+        (request_key = ? OR id=(SELECT turn_id FROM device_requests WHERE owner=? AND request_key=?))",
     )
-    .bind(key)
+    .bind(owner).bind(agents).bind(key).bind(owner).bind(key)
     .fetch_optional(db)
     .await?;
     if let Some((thread, id, prompt, answer, starts)) = row {
@@ -66,6 +87,8 @@ pub async fn replay(db: &SqlitePool, ask: &Ask) -> Result<Option<Turn>> {
 
 pub async fn create(
     db: &SqlitePool,
+    owner: &str,
+    is_status: bool,
     ask: Ask,
     answer: String,
     sources: Vec<Source>,
@@ -77,16 +100,26 @@ pub async fn create(
     let id = Uuid::new_v4().to_string();
     let mut tx = db.begin().await?;
     sqlx::query(
-        "INSERT INTO turns(thread,id,prompt,answer,request_key,starts_thread) VALUES (?,?,?,?,?,?)",
+        "INSERT INTO turns(thread,id,prompt,answer,request_key,starts_thread,owner,is_status) VALUES (?,?,?,?,?,?,?,?)",
     )
     .bind(&thread)
     .bind(&id)
     .bind(ask.text)
     .bind(&answer)
-    .bind(ask.request_id)
-    .bind(starts)
+    .bind(ask.request_id.as_deref().filter(|_| owner == "owner"))
+    .bind(starts).bind(owner).bind(is_status)
     .execute(&mut *tx)
     .await?;
+    if owner != "owner"
+        && let Some(key) = ask.request_id
+    {
+        sqlx::query("INSERT INTO device_requests(owner,request_key,turn_id) VALUES(?,?,?)")
+            .bind(owner)
+            .bind(key)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+    }
     if !sources.is_empty() {
         sqlx::query("INSERT INTO turn_sources(turn_id,payload) VALUES(?,?)")
             .bind(&id)
@@ -103,21 +136,32 @@ pub async fn create(
     })
 }
 
-pub async fn conversations(db: &SqlitePool) -> Result<Value> {
-    let rows:Vec<(String,i64,i64)>=sqlx::query_as(
-     "SELECT thread, count(*), max(created) FROM turns GROUP BY thread ORDER BY max(seq) DESC LIMIT 50")
-      .fetch_all(db).await?;
+pub async fn conversations(db: &SqlitePool, owner: &str, agents: bool) -> Result<Value> {
+    let rows: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT thread, count(*), max(created) FROM turns
+         WHERE owner=? AND (is_status=0 OR ?) GROUP BY thread ORDER BY max(seq) DESC LIMIT 50",
+    )
+    .bind(owner)
+    .bind(agents)
+    .fetch_all(db)
+    .await?;
     Ok(
         json!({"conversations":rows.into_iter().map(|(id,count,time)|
         json!({"conversation_id":id,"turns":count,"updated_at":time})).collect::<Vec<_>>()}),
     )
 }
 
-pub async fn history(db: &SqlitePool, id: &str, limit: i64) -> Result<Vec<Value>> {
-    let rows: Vec<(String, String, String, i64, Option<String>)> = sqlx::query_as(
-        "SELECT id,prompt,answer,created,payload FROM turns LEFT JOIN turn_sources ON turn_id=turns.id WHERE thread=? ORDER BY seq DESC LIMIT ?",
+pub async fn history(
+    db: &SqlitePool,
+    owner: &str,
+    agents: bool,
+    id: &str,
+    limit: i64,
+) -> Result<Vec<Value>> {
+    let rows: Vec<(String, String, String, i64, Option<String>, bool)> = sqlx::query_as(
+        "SELECT id,prompt,answer,created,payload,is_status FROM turns LEFT JOIN turn_sources ON turn_id=turns.id WHERE owner=? AND (is_status=0 OR ?) AND thread=? ORDER BY seq DESC LIMIT ?",
     )
-    .bind(id)
+    .bind(owner).bind(agents).bind(id)
     .bind(limit)
     .fetch_all(db)
     .await?;
@@ -126,8 +170,11 @@ pub async fn history(db: &SqlitePool, id: &str, limit: i64) -> Result<Vec<Value>
     }
     rows.into_iter()
         .rev()
-        .map(|(key, user, assistant, ts, sources)| {
+        .map(|(key, user, assistant, ts, sources, is_status)| {
             let mut turn = json!({"turn_id":key,"user":user,"assistant":assistant,"created_at":ts});
+            if is_status {
+                turn["agent_status"] = json!(true);
+            }
             if let Some(data) = sources {
                 turn["sources"] = serde_json::from_str(&data).map_err(|_| Failure::Database)?;
             }
@@ -141,7 +188,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn order_and_recent_window() {
+    async fn owner_survives_upgrade() {
         let db = SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
@@ -151,6 +198,42 @@ mod tests {
             .execute(&db)
             .await
             .unwrap();
+        sqlx::query(
+            "INSERT INTO turns(thread,id,prompt,answer,request_key,starts_thread)
+                     VALUES ('old','turn','hello','world','one',1)",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        migrate(&db).await.unwrap();
+        migrate(&db).await.unwrap();
+        let ask = Ask {
+            text: "hello".to_owned(),
+            request_id: Some("one".to_owned()),
+            conversation_id: None,
+        };
+        assert_eq!(
+            replay(&db, "owner", true, &ask)
+                .await
+                .unwrap()
+                .unwrap()
+                .text,
+            "world"
+        );
+        assert!(replay(&db, "speaker", true, &ask).await.unwrap().is_none());
+        assert!(matches!(
+            history(&db, "speaker", true, "old", 8).await,
+            Err(Failure::NotFound)
+        ));
+    }
+    #[tokio::test]
+    async fn order_and_recent_window() {
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        migrate(&db).await.unwrap();
         let mut id = None;
         for i in 0..12 {
             let ask = Ask {
@@ -158,18 +241,18 @@ mod tests {
                 text: format!("sample {i}"),
                 request_id: Some(i.to_string()),
             };
-            let reply = create(&db, ask, format!("answer {i}"), vec![])
+            let reply = create(&db, "owner", false, ask, format!("answer {i}"), vec![])
                 .await
                 .unwrap();
             id = Some(reply.conversation_id);
         }
         let id = id.unwrap();
-        let h = history(&db, &id, 8).await.unwrap();
+        let h = history(&db, "owner", true, &id, 8).await.unwrap();
         assert_eq!(h.len(), 8);
         assert_eq!(h[0]["user"], "sample 4");
         assert_eq!(h[7]["assistant"], "answer 11");
         assert_eq!(
-            conversations(&db).await.unwrap()["conversations"][0]["turns"],
+            conversations(&db, "owner", true).await.unwrap()["conversations"][0]["turns"],
             12
         );
         let mut ask = Ask {
@@ -178,10 +261,17 @@ mod tests {
             request_id: Some("0".into()),
         };
         assert_eq!(
-            replay(&db, &ask).await.unwrap().unwrap().conversation_id,
+            replay(&db, "owner", true, &ask)
+                .await
+                .unwrap()
+                .unwrap()
+                .conversation_id,
             id
         );
         ask.conversation_id = Some(id);
-        assert!(matches!(replay(&db, &ask).await, Err(Failure::Conflict)));
+        assert!(matches!(
+            replay(&db, "owner", true, &ask).await,
+            Err(Failure::Conflict)
+        ));
     }
 }

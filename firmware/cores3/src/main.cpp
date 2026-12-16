@@ -7,7 +7,8 @@ namespace {
 Companion face;
 Idle idle;
 Battery battery;
-bool panelOff = false;
+bool panelOff = false, envelopeDrawn = false;
+uint32_t lastPoll = 0;
 uint32_t lastMotion = 0, lastBattery = 0, releaseAt = 0;
 bool timing = false, prequeued = false;
 audio::Clip playing, queued;
@@ -509,6 +510,16 @@ void tap() {
   else if (ready())
     show(Mode::Happy, "Hi! Hold to talk");
 }
+bool showEnvelope(uint32_t now) {
+  uint32_t at = attentionAt.load();
+  return !panelOff && ready() && !busy && !menu && verified &&
+         WiFi.isConnected() && agentsRead.load() && at && now - at < 24000;
+}
+void briefing() {
+  taps.clear();
+  pendingPress = false;
+  submit(Job::Briefing);
+}
 void touch() {
   auto detail = M5.Touch.getDetail();
   if (menu) {
@@ -519,6 +530,11 @@ void touch() {
   if (detail.wasPressed()) {
     if (stopLatch.swallow(millis()))
       return;
+    if (envelopeDrawn && showEnvelope(millis()) && detail.x >= 230 &&
+        detail.x < 291 && detail.y < 45) {
+      briefing();
+      return;
+    }
     if ((ready() || mode == Mode::Error) && !busy) {
       pendingPress = true;
       pressAt = millis();
@@ -582,7 +598,8 @@ void command() {
         "lcd=%dx%d rotation=%u menu=%d selected=%u volume=%u "
         "current=%u level=%u preview=%d "
         "ota=%d page=%u slot=%s pending=%d imu=%d screen=%d battery=%d "
-        "usb=%d fast=%d final_ms=%u first_ms=%u power_save=%d\n",
+        "usb=%d fast=%d final_ms=%u first_ms=%u power_save=%d device=%d "
+        "agents=%d envelope=%d\n",
         FAMILIAR_VERSION, int(M5.getBoard()), label(mode),
         int(WiFi.isConnected()), verified, int(M5.Mic.isEnabled()),
         int(M5.Speaker.isEnabled()), int(M5.Touch.isEnabled()),
@@ -593,7 +610,8 @@ void command() {
         previewPlaying, ota::enabled(), unsigned(updatePage), ota::slot(),
         ota::pending(), M5.Imu.isEnabled(), !panelOff, battery.percent,
         battery.usb, chosen.quick, unsigned(capture.finalMs.load()),
-        unsigned(capture.firstMs.load()), int(WiFi.getSleep()));
+        unsigned(capture.firstMs.load()), int(WiFi.getSleep()),
+        scopedDevice.load(), agentsRead.load(), showEnvelope(millis()));
     return;
   }
   if (panelOff)
@@ -658,7 +676,13 @@ void command() {
     Serial.println("OK");
     return;
   }
-  if (!strncmp(usb, "setup ", 6) && provision(usb + 6)) {
+  if (!strcmp(usb, "briefing") && ready() && verified && agentsRead.load()) {
+    briefing();
+    Serial.println("OK");
+    return;
+  }
+  if ((!strncmp(usb, "setup ", 6) && provision(usb + 6)) ||
+      (configured && !strncmp(usb, "token ", 6) && changeToken(usb + 6))) {
     memset(usb, 0, sizeof usb);
     Serial.println("SAVED");
     delay(300);
@@ -734,6 +758,8 @@ void setup() {
   }
   if (M5.Rtc.isEnabled())
     M5.Rtc.setSystemTimeFromRtc();
+  xTaskCreatePinnedToCore(attentionTask, "attention", 12288, nullptr, 1,
+                          &attentionWorker, 0);
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
@@ -787,11 +813,20 @@ void loop() {
   if (stage == Idle::Stage::Off && !panelOff) {
     M5.Display.sleep();
     panelOff = true;
+    envelopeDrawn = false;
+    lastPoll = 0;
+    attentionAt.store(0);
     Serial.println("PANEL OFF");
   }
   if (panelOff) {
     delay(16);
     return;
+  }
+  if (attentionWorker && verified && agentsRead.load() && ready() && !busy &&
+      !pendingPress && WiFi.isConnected() &&
+      (!lastPoll || now - lastPoll >= 12000)) {
+    lastPoll = now;
+    xTaskNotifyGive(attentionWorker);
   }
   if (now - lastBattery >= 10000 && mode != Mode::Listening) {
     lastBattery = now;
@@ -799,9 +834,10 @@ void loop() {
   }
   if (now - lastFrame >= (mode == Mode::Doze ? 110 : 60)) {
     lastFrame = now;
+    envelopeDrawn = showEnvelope(now);
     face.render(mode, now - entered, message, meter,
                 verified && WiFi.isConnected(), chosen.index, canStop(),
-                battery);
+                battery, envelopeDrawn);
     // Reaching the loop with a provisioned board and a drawn frame is a
     // local health check. A Wi-Fi or service outage must not cause rollback.
     if (ota::pending())

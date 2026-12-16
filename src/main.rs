@@ -1,3 +1,5 @@
+mod access;
+mod agents;
 mod client;
 mod live;
 mod mcp;
@@ -64,6 +66,8 @@ enum Action {
     History { id: String },
     /// Show the server's configured capabilities.
     Status,
+    /// Read the current agent status and input requests.
+    Agents,
     /// Transcribe a WAV file via the configured recognizer.
     Transcribe { wav: PathBuf },
     /// Write a synthesized WAV to a new file.
@@ -90,6 +94,9 @@ pub struct Serve {
     tls_key: Option<PathBuf>,
     #[arg(long, env = "FAMILIAR_DB", default_value = "data/familiar.db")]
     database: PathBuf,
+    /// Optional private JSON file with scoped bearer credentials.
+    #[arg(long, env = "FAMILIAR_DEVICES_FILE")]
+    devices_file: Option<PathBuf>,
     /// Read-only signed CoreS3 firmware package. Omit to disable updates.
     #[arg(long, env = "FAMILIAR_CORES3_OTA")]
     cores3_ota: Option<PathBuf>,
@@ -223,6 +230,7 @@ async fn main() -> Result<()> {
         )?,
         List => client.get("/v1/conversations").await?,
         History { id } => client.history(&id).await?,
+        Agents => client.get("/v1/agents").await?,
         Status => client.get("/v1/status").await?,
         Transcribe { wav } => client.transcribe(wav).await?,
         Speak {
