@@ -1,0 +1,71 @@
+{
+  "apiVersion": "switchyard/v1alpha3",
+  "kind": "Application",
+  "id": "familiar",
+  "revision": 2,
+  "role": "template",
+  "name": "Familiar",
+  "purpose": "Personal assistant with authenticated conversations, local speech and stdio MCP clients. Supply the read-only release, a private initialized data directory and the expected binary SHA-256.",
+  "parameters": [
+    {"id":"release-sha","format":"text","description":"Expected SHA-256 of the release binary."},
+    {"id":"llm-url","format":"text","description":"Chat API base including /v1."},
+    {"id":"model","format":"text","description":"Chat model alias.","default":"qwen4-35b-a3b-avalon"},
+    {"id":"stt-url","format":"text","description":"Transcription base including /v1.","default":"http://host.containers.internal:8881/v1"},
+    {"id":"tts-url","format":"text","description":"Speech synthesis base including /v1.","default":"http://host.containers.internal:8880/v1"}
+  ],
+  "config_files": [
+    {"id":"llm","component":"server","path":"llm","on_change":"restart","content":"{{llm-url}}"},
+    {"id":"model","component":"server","path":"model","on_change":"restart","content":"{{model}}"},
+    {"id":"stt","component":"server","path":"stt","on_change":"restart","content":"{{stt-url}}"},
+    {"id":"tts","component":"server","path":"tts","on_change":"restart","content":"{{tts-url}}"}
+  ],
+  "components": [{
+    "id": "server",
+    "native": {
+      "kind": "kube",
+      "subset": "podman-pod-v2",
+      "mode": "quadlet-kube",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {"name": "familiar"},
+        "spec": {
+          "restartPolicy": "Always",
+          "terminationGracePeriodSeconds": 10,
+          "containers": [{
+            "name": "server",
+            "image": "docker.io/library/debian:bookworm-slim@sha256:311f7a192fd9a92b165a86b32fa3aae9005b11849bfb1db2d4fd784559ee464f",
+            "command": ["/bin/sh","-ec"],
+            "args": ["umask 077; cd /opt/familiar; test \"$(sha256sum familiar)\" = \"$FAMILIAR_SHA256  familiar\"; FAMILIAR_LLM_URL=$(cat /etc/familiar/llm); FAMILIAR_MODEL=$(cat /etc/familiar/model); FAMILIAR_STT_URL=$(cat /etc/familiar/stt); FAMILIAR_TTS_URL=$(cat /etc/familiar/tts); export FAMILIAR_LLM_URL FAMILIAR_MODEL FAMILIAR_STT_URL FAMILIAR_TTS_URL; exec ./familiar serve"],
+            "env": [
+              {"name":"FAMILIAR_SHA256","value":"{{release-sha}}"},
+              {"name":"FAMILIAR_LISTEN","value":"0.0.0.0:8787"},
+              {"name":"FAMILIAR_DB","value":"/data/familiar.db"},
+              {"name":"FAMILIAR_TOKEN_FILE","value":"/data/familiar.token"}
+            ],
+            "ports": [{"name":"http","containerPort":8787,"protocol":"TCP"}],
+            "volumeMounts": [
+              {"name":"config","mountPath":"/etc/familiar","readOnly":true},
+              {"name":"release","mountPath":"/opt/familiar","readOnly":true},
+              {"name":"data","mountPath":"/data"}
+            ],
+            "securityContext": {"runAsUser":0,"runAsGroup":0,"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}
+          }],
+          "volumes": [
+            {"name":"config","hostPath":{"path":"config://server","type":"Directory"}},
+            {"name":"release","hostPath":{"path":"dataset://release","type":"Directory"}},
+            {"name":"data","hostPath":{"path":"dataset://data","type":"Directory"}}
+          ]
+        }
+      }
+    }
+  }],
+  "datasets": [
+    {"id":"release","snapshot":"files-quiesced","verify":"sha256-manifest","writers":["server"],"readers":["server"]},
+    {"id":"data","snapshot":"files-quiesced","verify":"sha256-manifest","writers":["server"],"readers":["server"]}
+  ],
+  "endpoints": [{"id":"http","component":"server","protocol":"tcp","scheme":"http","target_port":8787,"consumers":["Private Familiar clients. Bearer token required for /v1 routes. Bind only to trusted interfaces."]}],
+  "requires": [{"name":"podman"},{"name":"systemd"}],
+  "health_checks": [{"id":"ready","component":"server","type":"http","endpoint":"http","path":"/ready","status":200,"timeout_seconds":5,"ready_within_seconds":30}],
+  "provenance": {"submitted_by":"operator","source":"deploy/switchyard.json"}
+}

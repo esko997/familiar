@@ -1,0 +1,192 @@
+use crate::{AUDIO_LIMIT, Ask, Serve, Turn, http, store, upstream::Providers};
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{DefaultBodyLimit, Path, Request, State},
+    http::{StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use subtle::ConstantTimeEq;
+use tokio::sync::Semaphore;
+
+#[derive(Debug)]
+pub enum Failure {
+    BadInput,
+    NotFound,
+    Conflict,
+    Busy,
+    Unavailable,
+    Database,
+    Upstream,
+    Timeout,
+}
+pub type Result<T> = std::result::Result<T, Failure>;
+
+impl From<sqlx::Error> for Failure {
+    fn from(_: sqlx::Error) -> Self {
+        Self::Database
+    }
+}
+impl From<reqwest::Error> for Failure {
+    fn from(e: reqwest::Error) -> Self {
+        if e.is_timeout() {
+            Self::Timeout
+        } else {
+            Self::Upstream
+        }
+    }
+}
+impl IntoResponse for Failure {
+    fn into_response(self) -> Response {
+        use Failure::*;
+        let (status, message) = match self {
+            BadInput => (StatusCode::BAD_REQUEST, "invalid input"),
+            NotFound => (StatusCode::NOT_FOUND, "conversation not found"),
+            Conflict => (
+                StatusCode::CONFLICT,
+                "request_id reused with different input",
+            ),
+            Busy => (StatusCode::TOO_MANY_REQUESTS, "busy, retry later"),
+            Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "provider not configured"),
+            Database => (StatusCode::SERVICE_UNAVAILABLE, "storage error"),
+            Upstream => (StatusCode::BAD_GATEWAY, "provider failed"),
+            Timeout => (StatusCode::GATEWAY_TIMEOUT, "provider timed out"),
+        };
+        (status, Json(json!({"error":message}))).into_response()
+    }
+}
+
+struct App {
+    db: sqlx::SqlitePool,
+    upstream: Providers,
+    turns: Semaphore,
+    speech: Semaphore,
+}
+type Shared = Arc<App>;
+
+async fn auth(State(secret): State<Arc<String>>, request: Request, next: Next) -> Response {
+    let supplied = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|s| s.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .unwrap_or("");
+    if !bool::from(secret.as_bytes().ct_eq(supplied.as_bytes())) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, "Bearer")],
+            Json(json!({"error":"unauthorized"})),
+        )
+            .into_response();
+    }
+    let mut r = next.run(request).await;
+    r.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    r
+}
+
+async fn status(State(app): State<Shared>) -> Json<Value> {
+    let c = &app.upstream.config;
+    Json(
+        json!({"name":"Familiar","version":env!("CARGO_PKG_VERSION"),"model":c.model,
+        "transcription_configured":c.stt.is_some(),"speech_configured":c.tts.is_some()}),
+    )
+}
+async fn ready(State(app): State<Shared>) -> Result<StatusCode> {
+    sqlx::query("SELECT seq FROM turns LIMIT 1")
+        .fetch_optional(&app.db)
+        .await?;
+    Ok(StatusCode::OK)
+}
+async fn list(State(app): State<Shared>) -> Result<Json<Value>> {
+    Ok(Json(store::conversations(&app.db).await?))
+}
+async fn history(State(app): State<Shared>, Path(id): Path<String>) -> Result<Json<Value>> {
+    let turns = store::history(&app.db, &id, 50).await?;
+    Ok(Json(json!({"conversation_id":id,"turns":turns})))
+}
+async fn ask(State(app): State<Shared>, Json(input): Json<Ask>) -> Result<Json<Turn>> {
+    if input.text.trim().is_empty()
+        || input.text.len() > 8192
+        || input
+            .request_id
+            .as_ref()
+            .is_some_and(|s| s.trim().is_empty() || s.len() > 128)
+        || input
+            .conversation_id
+            .as_ref()
+            .is_some_and(|s| uuid::Uuid::parse_str(s).is_err())
+    {
+        return Err(Failure::BadInput);
+    }
+    // One model slot, no unbounded queue or overlapping updates to the same thread.
+    let _permit = app.turns.try_acquire().map_err(|_| Failure::Busy)?;
+    if let Some(cached) = store::replay(&app.db, &input).await? {
+        return Ok(Json(cached));
+    }
+    let history = match &input.conversation_id {
+        Some(id) => store::history(&app.db, id, 8).await?,
+        None => vec![],
+    };
+    let answer = app.upstream.chat(history, &input.text).await?;
+    Ok(Json(store::create(&app.db, input, answer).await?))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Speech {
+    text: String,
+}
+async fn speak(State(app): State<Shared>, Json(input): Json<Speech>) -> Result<Response> {
+    let _permit = app.speech.try_acquire().map_err(|_| Failure::Busy)?;
+    let wav = app.upstream.synthesize(&input.text).await?;
+    Ok(([(header::CONTENT_TYPE, "audio/wav")], wav).into_response())
+}
+async fn transcribe(State(app): State<Shared>, audio: Bytes) -> Result<Json<Value>> {
+    let _permit = app.speech.try_acquire().map_err(|_| Failure::Busy)?;
+    Ok(Json(app.upstream.transcribe(audio.to_vec()).await?))
+}
+
+async fn shutdown() {
+    let mut term =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM");
+    tokio::select! {_=term.recv()=>{},_=tokio::signal::ctrl_c()=>{}}
+}
+pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
+    let listener = tokio::net::TcpListener::bind(config.listen).await?;
+    let db = store::open(&config.database).await?;
+    let client = http(config.timeout)?;
+    let app = Arc::new(App {
+        db: db.clone(),
+        upstream: Providers { config, client },
+        turns: Semaphore::new(1),
+        speech: Semaphore::new(1),
+    });
+    let routes = Router::new()
+        .route("/v1/turns", post(ask))
+        .route("/v1/conversations", get(list))
+        .route("/v1/conversations/{id}", get(history))
+        .route("/v1/status", get(status))
+        .route("/v1/audio/speech", post(speak))
+        .layer(DefaultBodyLimit::max(64 * 1024))
+        .route(
+            "/v1/audio/transcriptions",
+            post(transcribe).layer(DefaultBodyLimit::max(AUDIO_LIMIT)),
+        )
+        .route_layer(middleware::from_fn_with_state(Arc::new(secret), auth))
+        .route("/health", get(|| async { "ok" }))
+        .route("/ready", get(ready))
+        .with_state(app);
+    eprintln!("Familiar listening on {}", listener.local_addr()?);
+    axum::serve(listener, routes)
+        .with_graceful_shutdown(shutdown())
+        .await?;
+    db.close().await;
+    Ok(())
+}

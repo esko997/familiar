@@ -1,0 +1,198 @@
+mod client;
+mod mcp;
+mod server;
+mod store;
+mod upstream;
+
+use anyhow::{Context, Result, ensure};
+use clap::{Parser, Subcommand};
+use rmcp::schemars::{self, JsonSchema};
+use serde::{Deserialize, Serialize};
+use std::{
+    io::Write,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use uuid::Uuid;
+
+#[derive(Parser)]
+#[command(version, about, name = "familiar")]
+struct Options {
+    /// File with a private, random bearer token. The token is never a CLI argument.
+    #[arg(
+        long,
+        env = "FAMILIAR_TOKEN_FILE",
+        default_value = "data/familiar.token",
+        global = true
+    )]
+    token_file: PathBuf,
+    #[arg(
+        long,
+        env = "FAMILIAR_URL",
+        default_value = "http://127.0.0.1:8787",
+        global = true
+    )]
+    url: String,
+    #[command(subcommand)]
+    command: Action,
+}
+
+#[derive(Subcommand)]
+enum Action {
+    /// Create a private token, refusing to overwrite an existing file.
+    Init,
+    /// Run the authenticated API.
+    Serve(Serve),
+    /// Ask a question or continue a conversation.
+    Ask {
+        text: String,
+        #[arg(short = 'c', long)]
+        conversation: Option<String>,
+        #[arg(long)]
+        request_id: Option<String>,
+    },
+    /// List recent conversations.
+    List,
+    /// Read a conversation's recent turns, oldest first.
+    History { id: String },
+    /// Show the server's configured capabilities.
+    Status,
+    /// Transcribe a WAV file via the configured recognizer.
+    Transcribe { wav: PathBuf },
+    /// Write a synthesized WAV to a new file.
+    Speak {
+        text: String,
+        #[arg(short, long)]
+        output: PathBuf,
+    },
+    /// Serve MCP over stdio using the same authenticated API.
+    Mcp,
+}
+
+#[derive(clap::Args)]
+pub struct Serve {
+    #[arg(long, env = "FAMILIAR_LISTEN", default_value = "127.0.0.1:8787")]
+    listen: SocketAddr,
+    #[arg(long, env = "FAMILIAR_DB", default_value = "data/familiar.db")]
+    database: PathBuf,
+    /// Base URL including /v1.
+    #[arg(long, env = "FAMILIAR_LLM_URL")]
+    llm: String,
+    #[arg(long, env = "FAMILIAR_MODEL", default_value = "qwen4-35b-a3b-avalon")]
+    model: String,
+    #[arg(long, env = "FAMILIAR_STT_URL")]
+    stt: Option<String>,
+    #[arg(long, env = "FAMILIAR_TTS_URL")]
+    tts: Option<String>,
+    #[arg(long, env = "FAMILIAR_VOICE", default_value = "af_heart")]
+    voice: String,
+    #[arg(long, env="FAMILIAR_TIMEOUT", default_value_t=60, value_parser=clap::value_parser!(u64).range(1..=300))]
+    timeout: u64,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Ask {
+    /// User's message, up to 8192 UTF-8 bytes.
+    text: String,
+    /// ID returned by a previous turn. Omit to start a new conversation.
+    #[serde(default)]
+    conversation_id: Option<String>,
+    /// Optional unique retry key. Reuse only with the exact same input.
+    #[serde(default)]
+    request_id: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct Turn {
+    conversation_id: String,
+    turn_id: String,
+    text: String,
+}
+
+pub const AUDIO_LIMIT: usize = 4 * 1024 * 1024;
+
+fn http(timeout: u64) -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(timeout))
+        .build()?)
+}
+
+fn token(path: &Path) -> Result<String> {
+    let value = std::fs::read_to_string(path).with_context(|| {
+        format!(
+            "cannot read {} (run familiar init on first use)",
+            path.display()
+        )
+    })?;
+    let value = value.trim();
+    ensure!(
+        (32..=256).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_graphic()),
+        "invalid token file"
+    );
+    Ok(value.to_owned())
+}
+
+fn initialize(path: &Path) -> Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    if let Some(parent) = path.parent() {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)?;
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(path)?;
+    writeln!(
+        file,
+        "{}{}",
+        Uuid::new_v4().simple(),
+        Uuid::new_v4().simple()
+    )?;
+    eprintln!("Created {}", path.display());
+    Ok(())
+}
+
+#[tokio::main(worker_threads = 2)]
+async fn main() -> Result<()> {
+    let opts = Options::parse();
+    if matches!(opts.command, Action::Init) {
+        return initialize(&opts.token_file);
+    }
+    let secret = token(&opts.token_file)?;
+    if let Action::Serve(config) = opts.command {
+        return server::run(config, secret).await;
+    }
+    let client = client::Client::new(&opts.url, secret)?;
+    use Action::*;
+    let result = match opts.command {
+        Ask {
+            text,
+            conversation,
+            request_id,
+        } => serde_json::to_value(
+            client
+                .ask(&self::Ask {
+                    text,
+                    conversation_id: conversation,
+                    request_id,
+                })
+                .await?,
+        )?,
+        List => client.get("/v1/conversations").await?,
+        History { id } => client.history(&id).await?,
+        Status => client.get("/v1/status").await?,
+        Transcribe { wav } => client.transcribe(wav).await?,
+        Speak { text, output } => return client.speak(&text, output).await,
+        Mcp => return mcp::serve(client).await,
+        _ => unreachable!(),
+    };
+    println!("{}", serde_json::to_string_pretty(&result)?);
+    Ok(())
+}
