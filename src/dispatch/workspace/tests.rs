@@ -42,6 +42,20 @@ fn speech_clauses_are_scoped_and_task_is_opaque() {
 }
 
 #[test]
+fn dictated_article_before_agy_does_not_consume_the_location() {
+    for heard in ["in a GY", "on A G Y", "an A.G.Y.", "an agy"] {
+        let p = parsed(&format!(
+            "Launch {heard} agent named Scout on Peer Two to check sensors."
+        ));
+        assert_eq!(p.harness, Some("agy"));
+        assert_eq!(p.host.as_deref(), Some("Peer Two"));
+        assert_eq!(p.name.as_deref(), Some("Scout"));
+        assert_eq!(p.task.as_deref(), Some("check sensors."));
+    }
+    assert!(parse("Launch in a garden on Peer Two").is_none());
+}
+
+#[test]
 fn harness_variants_are_visible_and_unrelated_speech_is_ignored() {
     for (line, h) in [
         (

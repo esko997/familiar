@@ -70,7 +70,13 @@ def check(root, side2, fixture):
         hub = admin.recv_json()["peer_id"]
 
         def issue(name, scopes):
-            entry = ok(admin, "token.issue", label="test-" + name, scopes=scopes)
+            entry = ok(
+                admin,
+                "token.issue",
+                label="test-" + name,
+                scopes=scopes,
+                hosts=[hub, "peer2"],
+            )
             secret = cfg / (name + ".token")
             secret.write_text(entry["token"])
             secret.chmod(0o600)
@@ -147,7 +153,7 @@ def check(root, side2, fixture):
                 "Check colors.",
             ]
             launch(
-                "Launch an agy agent named Scope under Hardware Experiments Matrix on Peer Two to Check wiring.",
+                "Launch in a GY agent named Scope under Hardware Experiments Matrix on Peer Two to Check wiring.",
                 "launched",
                 ["agy", "Scope", "tab settings"],
             )

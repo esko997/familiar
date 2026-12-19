@@ -54,13 +54,22 @@ fn set(field: &mut Option<String>, value: &str) -> Option<()> {
 }
 
 fn harness(s: &str) -> Option<(&'static str, &str)> {
+    // Dictation sometimes turns the article in “an A G Y agent” into a
+    // preposition. Consume it only before the spelled harness and noun,
+    // never before a host or other location.
+    if let Some(rest) = strip(s, &["in", "on"])
+        && let Some(rest) = strip(rest, &["a gy", "a g y", "agy", "a.g.y."])
+        && let Some(rest) = strip(rest, &["agent shell", "agent", "shell"])
+    {
+        return Some(("agy", rest));
+    }
     for (label, words) in [
         ("codex", &["codex", "code x", "codecs"][..]),
         ("claude", &["claude", "claud", "cloud", "clawed"]),
         (
             "agy",
             &[
-                "agy", "a g y", "a gy", "g y", "gy", "on a gy", "on a g y", "aggie",
+                "a.g.y.", "a.g.y", "agy", "a g y", "a gy", "g y", "gy", "aggie",
             ],
         ),
     ] {
