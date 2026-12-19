@@ -1,8 +1,9 @@
-//! Narrow Side2 agent.v1 client. This module never opens a terminal or takes
-//! arbitrary RPCs. The caller owns confirmation, durable request IDs and
-//! receipt reconciliation. There is no automatic retry after a lost reply.
+//! Side2 agent.v1 and separately credentialed workspace methods. The caller
+//! owns confirmation and durable receipts. Never retry writes on a lost reply.
 mod model;
 mod observe;
+mod workspace;
+pub use workspace::Workspace;
 #[cfg(test)]
 mod tests;
 

@@ -2,7 +2,9 @@
 //! before any outbound work. No timer, reconnect or replay initiates a write.
 use super::{Failure, Identity, Result, Scope, Shared};
 use crate::{
-    Ask, Turn, dispatch, memory,
+    Ask, Turn, dispatch,
+    dispatch::workspace,
+    memory,
     notes::{self, Intent, Notes},
     observer::agent_api::Client,
     store,
@@ -25,6 +27,7 @@ enum Draft {
     Note(notes::Draft),
     Memory(Box<memory::Draft>),
     Dispatch(Box<dispatch::Draft>),
+    Workspace(Box<workspace::Plan>),
 }
 impl Draft {
     fn review(&self) -> String {
@@ -32,6 +35,7 @@ impl Draft {
             Self::Memory(d) => d.review(),
             Self::Note(d) => d.review(),
             Self::Dispatch(d) => d.review(),
+            Self::Workspace(d) => d.review(),
         }
     }
     fn summary(&self) -> String {
@@ -39,6 +43,7 @@ impl Draft {
             Self::Memory(d) => d.summary(),
             Self::Note(d) => d.summary(),
             Self::Dispatch(d) => d.summary(),
+            Self::Workspace(d) => d.summary(),
         }
     }
     fn scope(&self) -> Scope {
@@ -46,6 +51,7 @@ impl Draft {
             Self::Memory(_) => Scope::Memory,
             Self::Note(_) => Scope::Notes,
             Self::Dispatch(_) => Scope::Dispatch,
+            Self::Workspace(_) => Scope::Workspace,
         }
     }
 }
@@ -66,6 +72,7 @@ type Pending = Arc<Mutex<HashMap<String, Proposal>>>;
 pub(super) struct Actions {
     pub notes: Option<Notes>,
     pub dispatch: Option<Client>,
+    pub workspace: Option<crate::observer::agent_api::Workspace>,
     pub existing: Option<Client>,
     pending: Pending,
 }
@@ -90,10 +97,16 @@ impl Actions {
         } else {
             None
         };
+        let dispatch = dir.map(Client::open).transpose()?.flatten();
+        let workspace = dir
+            .map(|root| crate::observer::agent_api::Workspace::open(root, dispatch.as_ref()))
+            .transpose()?
+            .flatten();
         Ok(Self {
             notes,
+            workspace,
             existing: dir.map(Client::existing).transpose()?.flatten(),
-            dispatch: dir.map(Client::open).transpose()?.flatten(),
+            dispatch,
             pending: Pending::default(),
         })
     }
@@ -194,6 +207,29 @@ pub(super) async fn memory(
         }
     }
 }
+pub(super) async fn workspace(
+    app: &super::App,
+    client: &Identity,
+    input: Ask,
+    request: std::result::Result<workspace::Request, &str>,
+) -> Result<Turn> {
+    if !client.can(Scope::Dispatch) {
+        return Err(Failure::Forbidden);
+    }
+    app.actions.pending.lock().unwrap().remove(&client.id);
+    let draft = match (&app.actions.workspace, &app.actions.dispatch) {
+        (Some(_), Some(_)) if !client.can(Scope::Workspace) => return Err(Failure::Forbidden),
+        (Some(ws), Some(api)) => match request {
+            Ok(r) => workspace::prepare(ws, api, r)
+                .await
+                .map(|p| Draft::Workspace(Box::new(p))),
+            Err(e) => Err(e),
+        },
+        _ => Err("Workspace creation is off. You can request an agent in an existing Side2 tab."),
+    };
+    review(app, client, input, draft).await
+}
+
 pub(super) async fn dispatch(
     app: &super::App,
     client: &Identity,
@@ -204,6 +240,28 @@ pub(super) async fn dispatch(
         return Err(Failure::Forbidden);
     }
     app.actions.pending.lock().unwrap().remove(&client.id);
+    if let dispatch::Intent::Launch {
+        host,
+        place,
+        task,
+        profile: None,
+    } = &intent
+        && let (Some(ws), Some(api)) = (&app.actions.workspace, &app.actions.dispatch)
+        && client.can(Scope::Workspace)
+        && (place.is_some()
+            || host
+                .as_ref()
+                .is_some_and(|h| workspace::route_via_workspace(ws, api, h)))
+    {
+        let request = workspace::Request {
+            host: host.clone(),
+            in_tab: place.clone(),
+            task: task.clone(),
+            harness: Some("codex"),
+            ..Default::default()
+        };
+        return workspace(app, client, input, Ok(request)).await;
+    }
     let draft = match app.actions.agent_api(intent.existing()) {
         Some(api) => dispatch::prepare(api, intent)
             .await
@@ -272,6 +330,16 @@ pub(super) async fn confirm(
                 Err(err) => json!({"state":"failed","text":err.message()}),
             }
         }
+        Draft::Workspace(plan) => {
+            let ws = app.actions.workspace.as_ref().ok_or(Failure::Unavailable)?;
+            let api = app.actions.dispatch.as_ref().ok_or(Failure::Unavailable)?;
+            match workspace::execute(&app.db, ws, api, &client.id, &plan, &id).await {
+                Ok(v) => v,
+                Err(e) => {
+                    json!({"state":if matches!(e,dispatch::Problem::Storage){"uncertain"}else{"failed"},"action_id":id,"text":e.message()})
+                }
+            }
+        }
         Draft::Dispatch(draft) => {
             let api = app
                 .actions
@@ -292,6 +360,13 @@ pub(super) async fn receipt(
     Extension(client): Extension<Identity>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>> {
+    if client.can(Scope::Workspace)
+        && let Some(v) = workspace::lookup(&app.db, &client.id, &id)
+            .await
+            .map_err(|_| Failure::Database)?
+    {
+        return Ok(Json(v));
+    }
     let existing = dispatch::is_existing(&app.db, &client.id, &id)
         .await
         .map_err(|_| Failure::Database)?;

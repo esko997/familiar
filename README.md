@@ -334,6 +334,7 @@ for a different device would give it that identity's context.
 | `search` | Web lookup during chat, requires `chat` |
 | `memory` | Read and review changes to saved projects. Requires `chat` |
 | `dispatch` | Request, approve and reconcile scoped Side2 actions. Requires `chat` |
+| `workspace` | Review and create Side2 spaces, tabs and named agents on configured hosts. Requires `dispatch` |
 | `notes` | Propose and confirm Switchyard note creation and append. Requires `chat` |
 | `images` | Draw, fetch own results by ID and preview the newest. Requires `chat`. Listing also requires `history` |
 | `history` | List and read this identity's stored conversations |
@@ -517,8 +518,8 @@ investigating the build”, “Dispatch an agent on lab to check the build”,
 You can also say “Create a new agent on lab to check the build” or
 “Spin up an agent in the Tools tab on lab.” Without a named host,
 requests target only the configured hub. Side2 launches a configured
-profile in an existing tab. Familiar cannot create spaces or tabs or set
-a custom shell name.
+profile in an existing tab. Creating a space, tab or named agent
+requires the separate [workspace connector](#side2-workspace-creation).
 
 Spoken requests can use a host alias, a unique tab title or a space and
 tab together. Familiar checks for a direct match first, then tries spoken
@@ -538,6 +539,84 @@ before taking further action. Receipt lookup never submits the task again.
 Familiar stores request IDs and delivery status without storing task text.
 An agent runs with the local capabilities of its configured profile.
 Enable `dispatch` only on clients you trust to initiate that work.
+
+## Side2 workspace creation
+
+One preview covers the entire request. Try these with the workspace connector enabled.
+
+* “Create a new space called Hardware Experiments on lab with a tab called LED Matrix and a Codex agent named Scout. Have it investigate display drivers.”
+* “Create a tab called Sensors in Orchid on lab with a Claude agent named Grove to check the build.”
+* “Launch an agy agent named Scope under the Orchid Sensors tab on lab.”
+* “Create a space called Greenhouse on lab.”
+
+Use “called” or “named” for new names. “To” and “have it” introduce the
+initial task. Existing destinations can use spoken or close matches. New
+labels are literal. Familiar rejects duplicate space or tab names within
+the same parent. The review lists what will be created and what already
+exists. Read it completely before confirming. Launches can spend quota
+and act with the local user's permissions.
+
+Place a private `workspace.json` and mode 0600 `workspace.token` alongside
+the dispatch connector. Familiar reuses its WSS endpoint and pinned CA.
+A minimal example for one target follows.
+
+```json
+{
+  "hosts": {
+    "workshop": {
+      "aliases": ["lab"],
+      "cwd": "/srv/studio",
+      "executables": {
+        "codex": "/opt/tools/codex",
+        "claude": "/opt/tools/claude",
+        "agy": "/opt/tools/agy"
+      }
+    }
+  }
+}
+```
+
+Use exact peer IDs, existing absolute directories and verified executables.
+Omit unavailable harnesses. Restrict the separate Side2 token to the listed
+hosts. Grant `agent:observe`, `workspace:write`, `term:lifecycle` and
+`fleet:route` for remote peers. The workspace token is powerful. Side2
+also permits deletion and arbitrary terminal creation with these grants.
+Familiar exposes only creation and the naming of a just-launched agent.
+It never accepts a command string, executable, flags or directory from
+a spoken request. Keep the credential server-side. Grant the new
+`workspace` scope only to trusted devices. The original owner is enabled
+when the connector is configured.
+
+When a request omits a harness, Familiar uses Codex. On the hub, Codex
+in the restricted dispatch space uses its configured profile and can send
+the initial task once the new session is ready. Other workspace launches
+use the configured executable and directory. These launches do not gain
+`agent:message:owned` access. An initial task goes in one command-line
+argument, visible to local process inspection. For an existing tab,
+Side2 also saves those arguments in the tab settings. Keep secrets out of
+the request. A new agent may wait for sign-in or a trust prompt.
+
+A host without a configured destination uses the space “Familiar” and a
+new tab when no tab was specified. The preview shows any generated names.
+An explicit “new space, tab and shell” uses “Familiar” and “Tasks” and
+requires a different name if that space already exists.
+
+The server rechecks the plan before the first write. Side2 workspace
+operations are separate calls. A later failure can leave a new space, an
+empty tab or a running terminal without a tab. Familiar records completed
+steps and IDs in `workspace_receipts`, without the prompt or agent name.
+Check `familiar receipt ID` or `familiar_receipt` for `partial` or
+`uncertain` outcomes. Inspect Side2 before issuing another request.
+Familiar never repeats an uncertain write or deletes partial work.
+A launch receipt does not prove the task ran.
+
+For an optional integration test, use a local Side2 checkout with its
+`agent_pty_fixture` test target built. This runs two isolated daemons and
+inert harnesses over loopback.
+
+```sh
+python3 tests/workspace_side2.py target/release/familiar "$SIDE2_SRC" "$SIDE2_BINARY" "$SIDE2_BUILD/agent_pty_fixture"
+```
 
 ## Project memory and continuity
 

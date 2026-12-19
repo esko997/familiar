@@ -57,7 +57,8 @@ class Connection(http.server.BaseHTTPRequestHandler):
         self.close_connection = True
         assert self.path == "/v2"
         assert self.headers["Authorization"] in [
-            "Bearer " + key for key in (self.server.token, self.server.existing)
+            "Bearer " + key
+            for key in (self.server.token, self.server.existing, self.server.workspace)
         ]
         assert self.headers["Upgrade"].lower() == "websocket"
         assert self.headers["Sec-WebSocket-Protocol"] == "side2.v2"
@@ -81,9 +82,12 @@ class Connection(http.server.BaseHTTPRequestHandler):
         rid = rpc.pop("id")
         assert isinstance(rid, str) and rid.isdecimal() and rid not in self.server.ids
         self.server.ids.add(rid)
-        expected = self.server.existing if "host" not in rpc else self.server.token
-        assert self.headers["Authorization"] == "Bearer " + expected
-        reply = self.server.handle_rpc(rpc)
+        if self.headers["Authorization"] == "Bearer " + self.server.workspace:
+            reply = self.server.workspace_rpc(rpc)
+        else:
+            expected = self.server.existing if "host" not in rpc else self.server.token
+            assert self.headers["Authorization"] == "Bearer " + expected
+            reply = self.server.handle_rpc(rpc)
         if reply is not None:
             self.send_frame(
                 {"type": "response", "id": rid, "ok": True, "payload": reply}
@@ -109,6 +113,8 @@ def session(sid, name, *, owned=False, ready=True):
 class Side2(http.server.HTTPServer):
     def __init__(self):
         super().__init__(("127.0.0.1", 0), Connection)
+        self.workspace = "s2t_" + secrets.token_urlsafe(32)
+        self.steps = []
         self.existing = "s2t_" + secrets.token_urlsafe(32)
         self.token = "s2t_" + secrets.token_urlsafe(32)
         self.ids = set()
@@ -124,6 +130,23 @@ class Side2(http.server.HTTPServer):
     def handle_error(self, request, client_address):
         # Surface fixture assertions even for intentionally lost replies.
         self.failure = sys.exc_info()[1]
+
+    def workspace_rpc(self, rpc):
+        assert rpc["host"] == PEER
+        if rpc["type"] == "agent.snapshot":
+            snapshot = self.handle_rpc(rpc)
+            if self.steps:
+                snapshot["spaces"].append({"space_id": "4", "name": "New Garden"})
+            return snapshot
+        self.steps.append(rpc["type"])
+        if self.steps == ["space.create"]:
+            assert rpc["name"] == "New Garden"
+            return {"space_id": "4", "name": "New Garden"}
+        assert self.steps == ["space.create", "terminal.create"]
+        assert (
+            rpc["argv"] == ["/opt/agents/claude", "--", TASK] and "command" not in rpc
+        )
+        return None  # Lost after a possible launch. Never resend or create a tab.
 
     def handle_rpc(self, rpc):
         op = rpc["type"]
@@ -387,6 +410,56 @@ def check(folder, base, side, guest):
             history = request("/v1/conversations/" + item["conversation_id"])
             assert all(t["private"] for t in history["turns"])
             assert_redacted(history)
+    # Workspace access is separate. An uncertain workspace step survives restart.
+    config = folder / "connectors"
+    (config / "workspace.json").write_text(
+        json.dumps(
+            {
+                "hosts": {
+                    PEER: {
+                        "cwd": "/tmp/test",
+                        "executables": {"claude": "/opt/agents/claude"},
+                    }
+                }
+            }
+        )
+    )
+    token = config / "workspace.token"
+    token.write_text(side.workspace)
+    token.chmod(0o600)
+    dispatch_only = secrets.token_hex(32)
+    devices = Path(ENV["FAMILIAR_DEVICES_FILE"])
+    entries = json.loads(devices.read_text())
+    entries.append(
+        {
+            "token": dispatch_only,
+            "identity": {"id": "legacy", "scopes": ["chat", "dispatch"]},
+        }
+    )
+    devices.write_text(json.dumps(entries))
+    redactions.extend([side.workspace, dispatch_only])
+    with daemon(base, folder):
+        cmd = {
+            "text": f"Create a space called New Garden on lab with a tab called Work and a Claude agent named Bloom, {TASK}",
+            "request_id": "workspace-fault",
+        }
+        request(turns, cmd, token=guest, code=403)
+        request(turns, cmd, token=dispatch_only, code=403)
+        assert not request("/v1/status", token=dispatch_only)["workspace"]
+        denied = request(turns, {"text": "Create an agy agent named Bloom on lab"})
+        assert "action_id" not in denied
+        plan = request(turns, cmd)
+        assert request(turns, cmd) == plan and not side.steps
+        request(route(plan), {}, token=guest, code=403)
+        receipt = request(route(plan), {})
+        assert receipt["state"] == "uncertain" and receipt["pending"] == "start agent"
+        assert receipt["completed"] == ["create space"] and receipt["space_id"] == "4"
+        assert_redacted(receipt)
+        request(route(plan), {}, code=404)
+    with daemon(base, folder):
+        assert request(route(plan, "receipt")) == receipt
+        assert "action_id" not in request(turns, cmd)
+        assert side.steps == ["space.create", "terminal.create"]
     assert_redacted((folder / "history.db").read_bytes())
     assert not Stub.calls and not Stub.plans
 

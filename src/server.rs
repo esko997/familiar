@@ -226,7 +226,7 @@ async fn status(State(app): State<Shared>, Extension(client): Extension<Identity
         voices.extend_from_slice(&piper.voices);
     }
     Json(
-        json!({"name":"Familiar","project_memory":client.can(Scope::Memory),"linked":app.access.partner(&client).is_some(),"existing_agents":app.actions.existing.is_some() && client.can(Scope::Dispatch),"dispatch":app.actions.dispatch.is_some() && client.can(Scope::Dispatch),"notes":app.actions.notes.is_some() && client.can(Scope::Notes),"image_generation":app.renderer.is_some() && client.can(Scope::Images),"voice_choices":voices,"live_captions":app.captions.is_some(),"voice_dialog":app.captions.is_some() && c.stt.is_some() && c.tts.is_some(),"quick_voice":app.upstream.quick.is_some(),"version":env!("CARGO_PKG_VERSION"),"model":c.model,
+        json!({"name":"Familiar","project_memory":client.can(Scope::Memory),"linked":app.access.partner(&client).is_some(),"existing_agents":app.actions.existing.is_some() && client.can(Scope::Dispatch),"workspace":app.actions.workspace.is_some() && client.can(Scope::Workspace),"dispatch":app.actions.dispatch.is_some() && client.can(Scope::Dispatch),"notes":app.actions.notes.is_some() && client.can(Scope::Notes),"image_generation":app.renderer.is_some() && client.can(Scope::Images),"voice_choices":voices,"live_captions":app.captions.is_some(),"voice_dialog":app.captions.is_some() && c.stt.is_some() && c.tts.is_some(),"quick_voice":app.upstream.quick.is_some(),"version":env!("CARGO_PKG_VERSION"),"model":c.model,
         "device":client.id!="owner","agents_read":client.can(Scope::Agents),"watches":client.can(Scope::Agents)&&app.watches.is_some(),"agent_sessions":client.can(Scope::Agents) && app.sessions().is_some(),
         "search_configured":client.can(Scope::Search) && app.upstream.search_url.is_some(),"timezone":c.timezone,
         "spoken_turns":c.tts.is_some(), "transcription_configured":c.stt.is_some(),"speech_configured":c.tts.is_some()}),
@@ -350,6 +350,9 @@ async fn turn(
     }
     if let Some(intent) = crate::notes::parse(&input.text) {
         return actions::propose(app, client, input, intent).await;
+    }
+    if let Some(request) = crate::dispatch::workspace::parse(&input.text) {
+        return actions::workspace(app, client, input, request).await;
     }
     if let Some(intent) = crate::dispatch::parse(&input.text) {
         return actions::dispatch(app, client, input, intent).await;
@@ -633,6 +636,7 @@ pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
     let renderer = images::Renderer::open(&db, config.image_url.as_deref()).await?;
     crate::memory::migrate(&db).await?;
     crate::dispatch::migrate(&db).await?;
+    crate::dispatch::workspace::migrate(&db).await?;
     let observer = crate::observer::Observer::open(config.connectors.as_deref())?;
     let watches = match &observer {
         Some(o) => Some(crate::watches::Watches::open(&db, o).await?),

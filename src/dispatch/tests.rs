@@ -32,6 +32,7 @@ pub(super) fn sample() -> Snapshot {
             ..Default::default()
         }],
         profiles: vec![api::Profile {
+            harness: "codex".into(),
             profile_id: "review".into(),
             label: "Investigator".into(),
             space_ids: vec!["3".into()],

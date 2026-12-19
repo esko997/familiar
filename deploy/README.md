@@ -49,14 +49,14 @@ address. For HTTPS, generate the pair above in `$PWD/data` and add
 to the Podman run options.
 
 ```sh
-podman build -t localhost/familiar:0.16.1 .
+podman build -t localhost/familiar:0.17.0 .
 target/release/familiar init --token-file "$PWD/data/familiar.token"
 podman run --rm --cap-drop all --security-opt no-new-privileges \
   -p 127.0.0.1:8787:8787 -v "$PWD/data:/data:Z" \
   -e FAMILIAR_LLM_URL="$LLM_URL" \
   -e FAMILIAR_STT_URL=http://host.containers.internal:8881/v1 \
   -e FAMILIAR_TTS_URL=http://host.containers.internal:8880/v1 \
-  localhost/familiar:0.16.1
+  localhost/familiar:0.17.0
 ```
 
 ## Switchyard
@@ -85,7 +85,7 @@ the existing private database. Keep a copy of the registry before adding
 a version earlier than 0.11.0.
 
 The template ID is `familiar`. Each deployed instance needs a different ID.
-Revision 23 uses Familiar 0.16.1 and keeps the [optional web search](../README.md#web-search)
+Revision 24 uses Familiar 0.17.0 and keeps the [optional web search](../README.md#web-search)
 settings introduced in revision 6. Set `search-url` to a trusted SearXNG endpoint ending in
 `/search` with JSON enabled. Use `off` (the default) to disable it. Set
 `timezone` to the operator's IANA zone, default UTC. No inbound search port
@@ -242,3 +242,18 @@ trusted chat clients. Restart after changes. Confirm the client's status
 reports `notes`, then create and append to a scratch note. The dashboard
 and publisher cannot perform these actions. Restore a compatible registry
 before rolling back to a version that predates these scopes.
+
+## Workspace connector upgrades
+
+Revision 24 supports [reviewed Side2 workspace creation](../README.md#side2-workspace-creation).
+Back up the device registry and database. Stage the optional workspace
+configuration and private token on the server. Grant `workspace` only to
+approved identities that have `dispatch` and `chat`. Verify the per-client
+`workspace` flag on `/v1/status` and cancel a preview on each destination.
+Check that the expected harness and directory appear. Host enrollment
+is explicit even if the read-only observer discovers more peers.
+
+Older versions cannot parse the new scope. Restore the prior registry or
+remove `workspace` from devices before starting an older binary. Keep the
+additive receipt table for reconciliation and revoke the dedicated grant
+if retiring the connector.

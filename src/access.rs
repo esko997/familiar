@@ -17,6 +17,7 @@ pub enum Scope {
     Images,
     Notes,
     Dispatch,
+    Workspace,
     Memory,
 }
 #[derive(Clone, Deserialize)]
@@ -55,7 +56,7 @@ impl Access {
             identity: Identity {
                 id: "owner".into(),
                 scopes: [
-                    Chat, Search, History, Agents, Images, Notes, Dispatch, Memory,
+                    Chat, Search, History, Agents, Images, Notes, Dispatch, Workspace, Memory,
                 ]
                 .into(),
                 history_for: vec![],
@@ -88,6 +89,7 @@ impl Access {
                                 && !entries.iter().any(|e| e.identity.link_owner)))
                         && (!client.can(Memory) || client.can(Chat))
                         && (!client.can(Dispatch) || client.can(Chat))
+                        && (!client.can(Workspace) || client.can(Dispatch))
                         && (!client.can(Notes) || client.can(Chat))
                         && (!client.can(Images) || client.can(Chat))
                         && (!client.can(Search) || client.can(Chat))

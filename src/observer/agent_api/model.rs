@@ -35,6 +35,8 @@ pub struct Tab {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Profile {
+    #[serde(default)]
+    pub harness: String,
     pub profile_id: String,
     pub space_ids: Vec<String>,
     pub label: String,

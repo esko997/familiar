@@ -205,17 +205,17 @@ pub async fn lookup(
 
 // Never pick the newest shell, the focused shell, or an agent with a similar
 // name. Only the exact newly created, owned, ready session can get the task.
-fn same_launch(snapshot: &Snapshot, draft: &Draft, r: &api::Receipt) -> bool {
+fn same_launch(snapshot: &Snapshot, epoch: &str, space: &str, tab: &str, r: &api::Receipt) -> bool {
     let (Some(id), Some(reference)) = (&r.session_id, &r.session_ref) else {
         return false;
     };
-    snapshot.host == draft.host
-        && snapshot.epoch == draft.epoch
+    snapshot.host == r.host
+        && snapshot.epoch == epoch
         && snapshot.sessions.iter().any(|s| {
             s.session_id == *id
                 && s.session_ref == *reference
-                && s.space_id == draft.place.space_id
-                && s.tab_id == draft.place.tab_id
+                && s.space_id == space
+                && s.tab_id == tab
                 && s.owned
                 && s.round_id.is_none()
                 && ready(s)
@@ -224,27 +224,33 @@ fn same_launch(snapshot: &Snapshot, draft: &Draft, r: &api::Receipt) -> bool {
 
 /// The harness can take a moment to display its initial prompt. Re-read
 /// metadata only. Never wait through an active task or permission request.
-async fn await_ready(api: &Client, draft: &Draft, receipt: &api::Receipt) -> bool {
+pub(super) async fn await_ready(
+    api: &Client,
+    epoch: &str,
+    space: &str,
+    tab: &str,
+    receipt: &api::Receipt,
+) -> bool {
     let check = async {
         for attempt in 0..=6 {
             if attempt > 0 {
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await
             }
-            let Ok(view) = api.snapshot(&draft.host).await else {
+            let Ok(view) = api.snapshot(&receipt.host).await else {
                 return false;
             };
-            if same_launch(&view, draft, receipt) {
+            if same_launch(&view, epoch, space, tab, receipt) {
                 return true;
             }
-            if view.epoch != draft.epoch
+            if view.epoch != epoch
                 || view.sessions.iter().any(|s| {
                     Some(&s.session_id) == receipt.session_id.as_ref()
                         && (Some(&s.session_ref) != receipt.session_ref.as_ref()
                             || !s.owned
                             || !s.alive
                             || s.needs_input
-                            || s.space_id != draft.place.space_id
-                            || s.tab_id != draft.place.tab_id
+                            || s.space_id != space
+                            || s.tab_id != tab
                             || s.round_id.is_some()
                             || !matches!(s.state.as_str(), "idle" | "unknown"))
                 })
@@ -326,7 +332,14 @@ pub async fn execute(
                 && let Ok(r) = &reply
                 && matches_receipt(&record, r)
             {
-                await_ready(api, draft, r).await
+                await_ready(
+                    api,
+                    &draft.epoch,
+                    &draft.place.space_id,
+                    &draft.place.tab_id,
+                    r,
+                )
+                .await
             } else {
                 false
             };
@@ -404,11 +417,29 @@ mod tests {
             session_ref: Some("not-for-display".into()),
         };
         assert!(matches_receipt(&record, &receipt));
-        assert!(!same_launch(&snapshot, &draft, &receipt));
+        assert!(!same_launch(
+            &snapshot,
+            &draft.epoch,
+            &draft.place.space_id,
+            &draft.place.tab_id,
+            &receipt
+        ));
         snapshot.sessions[0].owned = true;
-        assert!(same_launch(&snapshot, &draft, &receipt));
+        assert!(same_launch(
+            &snapshot,
+            &draft.epoch,
+            &draft.place.space_id,
+            &draft.place.tab_id,
+            &receipt
+        ));
         snapshot.sessions[0].session_ref = "different".into();
-        assert!(!same_launch(&snapshot, &draft, &receipt));
+        assert!(!same_launch(
+            &snapshot,
+            &draft.epoch,
+            &draft.place.space_id,
+            &draft.place.tab_id,
+            &receipt
+        ));
         receipt.host = "not-hub".into();
         assert!(!matches_receipt(&record, &receipt));
         receipt.host = "hub".into();

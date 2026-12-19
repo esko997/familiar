@@ -6,6 +6,7 @@ mod receipts;
 mod spoken;
 #[cfg(test)]
 mod tests;
+pub mod workspace;
 
 use crate::observer::agent_api::{self as api, Client, Destination, Session, Snapshot};
 pub use intent::{Intent, parse};
@@ -35,7 +36,7 @@ impl Problem {
                 "Specify a host and tab to launch, or an agent name and one plain message."
             }
             Self::LaunchHelp => {
-                "I can start an agent in an existing Side2 tab. I can't create a space or tab, or name the shell. Say 'Start an agent on' followed by the host name."
+                "For an existing Side2 tab, say 'Start an agent on' followed by the host name. For a new tab, give its name in the same request."
             }
             Self::AmbiguousHost => {
                 "Several Side2 hosts sound like that. Please use a unique host name or alias."

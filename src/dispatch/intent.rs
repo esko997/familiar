@@ -28,7 +28,7 @@ fn trim(s: &str) -> &str {
     s.trim_matches(|c: char| c == ',' || c.is_whitespace())
 }
 
-fn strip<'a>(s: &'a str, prefixes: &[&str]) -> Option<&'a str> {
+pub(super) fn strip<'a>(s: &'a str, prefixes: &[&str]) -> Option<&'a str> {
     prefixes.iter().find_map(|prefix| {
         let (head, tail) = s.split_at_checked(prefix.len())?;
         (head.eq_ignore_ascii_case(prefix)
@@ -39,7 +39,7 @@ fn strip<'a>(s: &'a str, prefixes: &[&str]) -> Option<&'a str> {
 
 // Return the part before a marker and everything after it, with original
 // casing preserved. Commas from automatic dictation between clauses are OK.
-fn cut<'a>(s: &'a str, markers: &[&str]) -> Option<(&'a str, &'a str)> {
+pub(super) fn cut<'a>(s: &'a str, markers: &[&str]) -> Option<(&'a str, &'a str)> {
     for (i, c) in s.char_indices() {
         if (i == 0 || matches!(c, ' ' | ','))
             && let Some(tail) = strip(s[i..].trim_start_matches([',', ' ']), markers)
@@ -50,14 +50,24 @@ fn cut<'a>(s: &'a str, markers: &[&str]) -> Option<(&'a str, &'a str)> {
     None
 }
 
-fn split_task(s: &str) -> (&str, Option<&str>) {
+pub(super) fn split_task(s: &str) -> (&str, Option<&str>) {
     for (i, c) in s.char_indices() {
         if c == ':' {
             return (trim(&s[..i]), Some(s[i + 1..].trim()));
         }
         if i == 0 || matches!(c, ' ' | ',') {
             let suffix = s[i..].trim_start_matches([',', ' ']);
-            if let Some(body) = strip(suffix, &["saying", "with the task", "tasked with", "to"]) {
+            if let Some(body) = strip(
+                suffix,
+                &[
+                    "saying",
+                    "with the task",
+                    "tasked with",
+                    "have it",
+                    "ask it to",
+                    "to",
+                ],
+            ) {
                 return (trim(&s[..i]), Some(body.trim_start_matches([':', ' '])));
             }
             if strip(suffix, &["investigating"]).is_some() {
@@ -146,7 +156,7 @@ fn direct(s: &str) -> Option<Intent> {
     })
 }
 
-pub fn parse(text: &str) -> Option<Intent> {
+pub(super) fn request(text: &str) -> &str {
     let mut s = text.trim();
     for opts in [
         &["hey familiar", "familiar"][..],
@@ -156,5 +166,9 @@ pub fn parse(text: &str) -> Option<Intent> {
     ] {
         s = strip(s, opts).unwrap_or(s);
     }
-    direct(s)
+    s
+}
+
+pub fn parse(text: &str) -> Option<Intent> {
+    direct(request(text))
 }
