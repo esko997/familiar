@@ -144,6 +144,7 @@ fn project(
             task: pane.task,
             state: state.into(),
             harness: harness.into(),
+            round_end: None,
         })
     }
     Ok(agents)

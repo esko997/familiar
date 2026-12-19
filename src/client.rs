@@ -73,6 +73,10 @@ impl Client {
             .json(&json!({}));
         Ok(self.send(req).await?.json().await?)
     }
+    pub async fn receipt(&self, id: &str) -> Result<Value> {
+        let id = uuid::Uuid::parse_str(id)?;
+        self.get(&format!("/v1/actions/{id}/receipt")).await
+    }
     pub async fn decide(&self, id: &str, confirm: bool) -> Result<Value> {
         let id = uuid::Uuid::parse_str(id)?;
         let op = if confirm { "confirm" } else { "cancel" };

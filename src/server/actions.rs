@@ -2,8 +2,9 @@
 //! before any outbound work. No timer, reconnect or replay initiates a write.
 use super::{Failure, Identity, Result, Scope, Shared};
 use crate::{
-    Ask, Turn,
-    notes::{Draft, Intent, Notes},
+    Ask, Turn, dispatch,
+    notes::{self, Intent, Notes},
+    observer::agent_api::Client,
     store,
 };
 use axum::{
@@ -20,26 +21,59 @@ use std::{
 };
 
 const TTL: Duration = Duration::from_secs(60);
+enum Draft {
+    Note(notes::Draft),
+    Dispatch(Box<dispatch::Draft>),
+}
+impl Draft {
+    fn review(&self) -> String {
+        match self {
+            Self::Note(d) => d.review(),
+            Self::Dispatch(d) => d.review(),
+        }
+    }
+    fn summary(&self) -> String {
+        match self {
+            Self::Note(d) => d.summary(),
+            Self::Dispatch(d) => d.summary(),
+        }
+    }
+    fn scope(&self) -> Scope {
+        match self {
+            Self::Note(_) => Scope::Notes,
+            Self::Dispatch(_) => Scope::Dispatch,
+        }
+    }
+}
 struct Proposal {
     turn_id: String,
     expires: Instant,
-    note: Draft,
+    draft: Draft,
 }
 impl Proposal {
     fn attach(&self, turn: &mut Turn) {
         turn.action_id = Some(self.turn_id.clone());
-        turn.action_preview = Some(self.note.review());
-        turn.text = self.note.summary();
+        turn.action_preview = Some(self.draft.review());
+        turn.text = self.draft.summary();
     }
 }
 
 type Pending = Arc<Mutex<HashMap<String, Proposal>>>;
 pub(super) struct Actions {
     pub notes: Option<Notes>,
+    pub dispatch: Option<Client>,
+    pub existing: Option<Client>,
     pending: Pending,
 }
 
 impl Actions {
+    fn agent_api(&self, existing: bool) -> Option<&Client> {
+        if existing {
+            self.existing.as_ref()
+        } else {
+            self.dispatch.as_ref()
+        }
+    }
     pub fn open(dir: Option<&Dir>) -> anyhow::Result<Self> {
         let notes = if let Some(root) = dir
             && root.join("notes.origin").try_exists()?
@@ -54,6 +88,8 @@ impl Actions {
         };
         Ok(Self {
             notes,
+            existing: dir.map(Client::existing).transpose()?.flatten(),
+            dispatch: dir.map(Client::open).transpose()?.flatten(),
             pending: Pending::default(),
         })
     }
@@ -78,12 +114,12 @@ impl Actions {
         Err(Failure::NoAction)
     }
 
-    fn stage(&self, owner: &str, turn: &mut Turn, note: Draft) {
+    fn stage(&self, owner: &str, turn: &mut Turn, draft: Draft) {
         let expires = Instant::now() + TTL;
         let p = Proposal {
             turn_id: turn.turn_id.clone(),
             expires,
-            note,
+            draft,
         };
         p.attach(turn);
         self.pending.lock().unwrap().insert(owner.into(), p);
@@ -112,13 +148,45 @@ pub(super) async fn propose(
     }
     let service = app.actions.notes.as_ref().ok_or(Failure::Unavailable)?;
     app.actions.pending.lock().unwrap().remove(&client.id);
-    let (draft, message) = match service.prepare(intent).await {
+    let draft = service
+        .prepare(intent)
+        .await
+        .map(Draft::Note)
+        .map_err(|e| e.message());
+    review(app, client, input, draft).await
+}
+pub(super) async fn dispatch(
+    app: &super::App,
+    client: &Identity,
+    input: Ask,
+    intent: dispatch::Intent,
+) -> Result<Turn> {
+    if !client.can(Scope::Dispatch) {
+        return Err(Failure::Forbidden);
+    }
+    app.actions.pending.lock().unwrap().remove(&client.id);
+    let draft = match app.actions.agent_api(intent.existing()) {
+        Some(api) => dispatch::prepare(api, intent)
+            .await
+            .map(|d| Draft::Dispatch(Box::new(d)))
+            .map_err(|e| e.message()),
+        None => Err("Side2 dispatch is off. Nothing was sent."),
+    };
+    review(app, client, input, draft).await
+}
+async fn review(
+    app: &super::App,
+    client: &Identity,
+    input: Ask,
+    draft: std::result::Result<Draft, &str>,
+) -> Result<Turn> {
+    let (draft, message) = match draft {
         Ok(draft) if draft.review().len() <= 420 => (Some(draft), ""),
         Ok(_) => (
             None,
-            "That's longer than I can display for review. Please try a shorter note.",
+            "That's longer than I can display for review. Please try a shorter request.",
         ),
-        Err(err) => (None, err.message()),
+        Err(message) => (None, message),
     };
     let mut turn = store::create(
         &app.db,
@@ -146,11 +214,52 @@ pub(super) async fn confirm(
     Json(_): Json<Decision>,
 ) -> Result<Json<Value>> {
     let p = app.actions.take(&client.id, &id)?;
-    let notes = app.actions.notes.as_ref().ok_or(Failure::Unavailable)?;
-    Ok(Json(match notes.execute(&p.note, &id).await {
-        Ok(receipt) => json!({"state":"saved","text":"Saved to Switchyard.","note_id":receipt.id}),
-        Err(err) => json!({"state":"failed","text":err.message()}),
-    }))
+    if !client.can(p.draft.scope()) {
+        return Err(Failure::Forbidden);
+    }
+    let outcome = match p.draft {
+        Draft::Note(note) => {
+            let notes = app.actions.notes.as_ref().ok_or(Failure::Unavailable)?;
+            match notes.execute(&note, &id).await {
+                Ok(receipt) => {
+                    json!({"state":"saved","text":"Saved to Switchyard.","note_id":receipt.id})
+                }
+                Err(err) => json!({"state":"failed","text":err.message()}),
+            }
+        }
+        Draft::Dispatch(draft) => {
+            let api = app
+                .actions
+                .agent_api(draft.existing())
+                .ok_or(Failure::Unavailable)?;
+            match dispatch::execute(&app.db, api, &client.id, &draft, &id).await {
+                Ok(data) => data,
+                Err(err) => {
+                    json!({"state":if matches!(err,dispatch::Problem::Storage){"uncertain"}else{"failed"},"action_id":id,"text":err.message()})
+                }
+            }
+        }
+    };
+    Ok(Json(outcome))
+}
+pub(super) async fn receipt(
+    State(app): State<Shared>,
+    Extension(client): Extension<Identity>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    let existing = dispatch::is_existing(&app.db, &client.id, &id)
+        .await
+        .map_err(|_| Failure::Database)?;
+    let api = app
+        .actions
+        .agent_api(existing)
+        .ok_or(Failure::Unavailable)?;
+    Ok(Json(
+        dispatch::lookup(&app.db, api, &client.id, &id)
+            .await
+            .map_err(|_| Failure::Database)?
+            .ok_or(Failure::NoAction)?,
+    ))
 }
 pub(super) async fn cancel(
     State(app): State<Shared>,

@@ -40,7 +40,7 @@ struct Watch {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Decision {
-    /// Exact action_id returned by familiar_ask after the user requested a note.
+    /// Exact action_id returned by familiar_ask after the user requested an action.
     action_id: String,
 }
 #[derive(Deserialize, JsonSchema)]
@@ -70,6 +70,15 @@ fn output<T>(r: anyhow::Result<T>) -> Result<Json<T>, String> {
 
 #[tool_router(router = tool_router)]
 impl Familiar {
+    #[tool(
+        description = "Check the calling user's Side2 dispatch receipt without repeating a write. Submitted does not establish delivery or task completion."
+    )]
+    async fn familiar_receipt(
+        &self,
+        Parameters(d): Parameters<Decision>,
+    ) -> Result<Json<Value>, String> {
+        output(self.api.receipt(&d.action_id).await)
+    }
     #[tool(
         description = "Watch an exact working agent by name, optionally including its host, space or tab. Only on explicit request. A later idle state cannot establish success."
     )]
@@ -174,7 +183,7 @@ impl Familiar {
         output(self.api.get("/v1/agents").await)
     }
     #[tool(
-        description = "Ask Familiar or propose an explicit Switchyard note create or append. Show action_preview and wait for explicit approval before calling familiar_confirm. When search is configured, public lookups may return sources with the answer. Omit conversation_id for a new thread. Reuse a request_id to safely retry the same input."
+        description = "Ask Familiar or propose an explicit Switchyard note, Side2 launch or agent message. Show action_preview and wait for explicit approval before calling familiar_confirm. When search is configured, public lookups may return sources with the answer. Omit conversation_id for a new thread. Reuse a request_id to safely retry the same input."
     )]
     async fn familiar_ask(
         &self,

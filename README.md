@@ -258,6 +258,7 @@ cargo clippy --locked --all-targets -j 4 -- -D warnings
 cargo test --locked -j 4 -- --test-threads=1
 cargo build --locked --release -j 4
 python3 tests/smoke.py target/release/familiar
+python3 tests/dispatch.py target/release/familiar
 ```
 
 For optional browser checks, install Playwright for Python and Chromium,
@@ -330,6 +331,7 @@ for a different device would give it that identity's context.
 | --- | --- |
 | `chat` | Own turns and follow-ups, audio, voice sockets and signed firmware |
 | `search` | Web lookup during chat, requires `chat` |
+| `dispatch` | Request, approve and reconcile scoped Side2 actions. Requires `chat` |
 | `notes` | Propose and confirm Switchyard note creation and append. Requires `chat` |
 | `images` | Draw, fetch own results by ID and preview the newest. Requires `chat`. Listing also requires `history` |
 | `history` | List and read this identity's stored conversations |
@@ -357,7 +359,7 @@ a model or web search. A partial match is identified as such. Other phrasing
 can go to normal chat, so use the dedicated endpoint for sensitive queries.
 A spoken or typed status exchange is saved in its conversation and excluded
 from future model prompts. Reading the endpoint and tapping the envelope
-create no turns. There are no agent control operations.
+create no turns. The status endpoints have no agent controls.
 
 The [Side2 daemon](https://github.com/esko997/side2) can send its built-in
 read-only activity view directly to Familiar. Configure the daemon with
@@ -460,6 +462,60 @@ Each identity has its own inbox with at most 24 watches and notices in
 total. Watches expire after seven days and notifications after 30 days.
 `GET /v1/agents/attention` also supports `watch` and `watch+pending`.
 No Side2 input or attention flags are changed.
+
+### Optional Side2 agent API
+
+Enable the narrower protocol by setting `"use_agent_api":true` and a
+`peers` map in `observer.json` and replacing its token with one granting
+`agent:observe` and, for peers, `fleet:route`. The observer uses
+`agent.snapshot` and `agent.watch` on the configured hub and peers. It
+does not fall back to legacy reads. A reset or change of session or round
+interrupts the corresponding watch. Where Side2 reports a round outcome,
+Familiar distinguishes completion, failure and cancellation. The value
+`ended` means the result is unknown. Short-lived states can be missed.
+
+Dispatch is off by default and requires Side2's `agent.v1` capability.
+Keep these private credentials on the server. Each connector uses a
+separate JSON file, a mode 0600 token and a trusted PEM CA, as above.
+
+* `dispatch.json`, `dispatch.token`, `dispatch-ca.pem` for launches and
+  messages to agents owned by that credential. Grant `agent:observe`,
+  `agent:launch`, `agent:message:owned` and optionally `fleet:route`.
+  Configure approved launch profiles and spaces on the destination daemon.
+* `existing.json`, `existing.token`, `existing-ca.pem` for named existing
+  agents. Grant `agent:observe`, `agent:message:granted` and optionally
+  `fleet:route`, restricted to explicitly approved sessions. Only the
+  phrase “existing agent” selects this connector.
+
+Example dispatch configuration with one optional host alias and defaults
+
+```json
+{
+  "url": "wss://hub.example:8786/v2",
+  "host": "desktop",
+  "peers": {"lab": "workshop"},
+  "defaults": {
+    "workshop": {"space": "Orchid", "tab": "Tools", "profile": "review"}
+  }
+}
+```
+
+Try “Start a new agent shell under the Orchid Tools tab on lab,
+investigating the build”, “Dispatch an agent on lab to check the build”,
+“Message agent session 42 on lab saying Please run the tests”, or
+“Message existing agent garden-dev saying Please check the build”.
+Without a named host, requests target only the configured hub. A missing
+or ambiguous target requires a new request.
+
+Use the same review and confirm flow as Notes. Confirming a launch with
+a task authorizes one message to that exact new session if it is ready.
+If only the launch succeeds, send a separate message when ready.
+`submitted` reports local submission only. With an uncertain result check
+`familiar receipt ID`, `familiar_receipt` or `GET /v1/actions/{id}/receipt`
+before taking further action. Receipt lookup never submits the task again.
+Familiar stores request IDs and delivery status without storing task text.
+An agent runs with the local capabilities of its configured profile.
+Enable `dispatch` only on clients you trust to initiate that work.
 
 ## Web search
 

@@ -293,6 +293,7 @@ def mcp_check(first, expected_png=None):
             assert names == {
                 "familiar_ask",
                 "familiar_confirm",
+                "familiar_receipt",
                 "familiar_cancel",
                 "familiar_draw",
                 "familiar_image",

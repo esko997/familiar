@@ -62,6 +62,10 @@ impl Watches {
         )
         .execute(db)
         .await?;
+        // Preserve previously registered watches when upgrading from 0.14.
+        if !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM pragma_table_info('agent_watches') WHERE name='round_end')").fetch_one(db).await?{
+            sqlx::query("ALTER TABLE agent_watches ADD COLUMN round_end TEXT").execute(db).await?;
+        }
         expire(db).await?;
         let gate = Arc::new(Mutex::new(()));
         let worker = tokio::spawn(monitor(db.clone(), live.clone(), gate.clone()));
@@ -84,7 +88,7 @@ impl Watches {
 
     async fn register(&self, owner: &str, agent: &Agent, latest: &[Agent]) -> Result<String> {
         ensure!(
-            agent.state == "working" && latest.contains(agent),
+            agent.state == "working" && agent.round_end.is_none() && latest.contains(agent),
             "Agent is no longer working"
         );
         let id = &agent.identity;
@@ -127,7 +131,7 @@ impl Watches {
     /// item. The only identifier returned to a device is its watch UUID.
     pub async fn list(&self, owner: &str) -> Result<Value> {
         let rows = sqlx::query(
-            "SELECT watch_id,peer,project,tab,task,created,finished,outcome
+            "SELECT watch_id,peer,project,tab,task,created,finished,COALESCE(round_end,outcome) AS outcome
              FROM agent_watches WHERE owner=?
              ORDER BY outcome IS NULL, finished, created, rowid",
         )
@@ -141,6 +145,12 @@ impl Watches {
             let task: &str = row.try_get("task")?;
             let outcome: Option<&str> = row.try_get("outcome")?;
             let text = match outcome {
+                Some("completed") => format!("{task} on {host} reported completion."),
+                Some("failed") => format!("{task} on {host} reported failure."),
+                Some("cancelled") => format!("{task} on {host} reported cancellation."),
+                Some("ended") => {
+                    format!("The round for {task} on {host} ended without a reported outcome.")
+                }
                 Some("idle") => format!(
                     "{task} on {host} became idle. I can't verify whether the work succeeded."
                 ),
@@ -149,7 +159,7 @@ impl Watches {
                 Some("expired") => {
                     format!("The watch for {task} on {host} expired after seven days.")
                 }
-                Some(_) => format!("Side2 restarted on {host}. I lost track of {task}."),
+                Some(_) => format!("I lost track of the original round for {task} on {host}."),
                 None => format!("Watching {task} on {host}."),
             };
             let state = if outcome.is_some() {
@@ -253,7 +263,9 @@ impl Tracker {
                 session_id: row.try_get("session_id")?,
             };
             let agent = agents.iter().find(|a| a.identity == target);
+            let round_end = agent.and_then(|a| a.round_end.as_deref());
             let outcome = match agent.map(|a| a.state.as_str()) {
+                _ if round_end.is_some() => "idle",
                 Some("blocked") => "blocked",
                 Some("exited") => "exited",
                 Some("idle") => {
@@ -265,7 +277,10 @@ impl Tracker {
                     "idle"
                 }
                 None if agents.iter().any(|a| {
-                    a.identity.peer == target.peer && a.identity.daemon_id != target.daemon_id
+                    a.identity.peer == target.peer
+                        && (a.identity.daemon_id != target.daemon_id
+                            || a.identity.session_id.split('/').next()
+                                == target.session_id.split('/').next())
                 }) =>
                 {
                     "interrupted"
@@ -274,10 +289,11 @@ impl Tracker {
                 _ => continue,
             };
             sqlx::query(
-                "UPDATE agent_watches SET outcome=?,finished=unixepoch()
+                "UPDATE agent_watches SET outcome=?,round_end=?,finished=unixepoch()
                 WHERE watch_id=? AND outcome IS NULL AND created+?>unixepoch()",
             )
             .bind(outcome)
+            .bind(round_end)
             .bind(watch)
             .bind(ACTIVE_SECONDS)
             .execute(db)

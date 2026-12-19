@@ -122,7 +122,10 @@ async fn auth(
     };
     use Scope::*;
     let allowed = match path.as_str() {
-        "/v1/actions/{id}/confirm" | "/v1/actions/{id}/cancel" => client.can(Notes),
+        "/v1/actions/{id}/confirm" | "/v1/actions/{id}/cancel" => {
+            client.can(Notes) || client.can(Dispatch)
+        }
+        "/v1/actions/{id}/receipt" => client.can(Dispatch),
         "/v1/images" if request.method() == Method::POST => client.can(Images),
         "/v1/images" => {
             (client.can(Images) && client.can(History)) || !client.images_for.is_empty()
@@ -186,7 +189,7 @@ async fn sessions(State(app): State<Shared>) -> Json<Value> {
     let Some(s) = app.sessions() else {
         return Json(json!({"fresh":false,"hosts":[],"sessions":[]}));
     };
-    let rows:Vec<_>=s.agents.iter().map(|a|json!({"host":a.host,"project":a.project,"tab":a.tab,"task":a.task,"harness":a.harness,"state":a.state})).collect();
+    let rows:Vec<_>=s.agents.iter().map(|a|json!({"host":a.host,"project":a.project,"tab":a.tab,"task":a.task,"harness":a.harness,"state":a.state,"round_end":a.round_end})).collect();
     Json(json!({"fresh":true,"hosts":s.hosts,"sessions":rows}))
 }
 async fn agents(State(app): State<Shared>) -> Json<Value> {
@@ -221,7 +224,7 @@ async fn status(State(app): State<Shared>, Extension(client): Extension<Identity
         voices.extend_from_slice(&piper.voices);
     }
     Json(
-        json!({"name":"Familiar","notes":app.actions.notes.is_some() && client.can(Scope::Notes),"image_generation":app.renderer.is_some() && client.can(Scope::Images),"voice_choices":voices,"live_captions":app.captions.is_some(),"voice_dialog":app.captions.is_some() && c.stt.is_some() && c.tts.is_some(),"quick_voice":app.upstream.quick.is_some(),"version":env!("CARGO_PKG_VERSION"),"model":c.model,
+        json!({"name":"Familiar","existing_agents":app.actions.existing.is_some() && client.can(Scope::Dispatch),"dispatch":app.actions.dispatch.is_some() && client.can(Scope::Dispatch),"notes":app.actions.notes.is_some() && client.can(Scope::Notes),"image_generation":app.renderer.is_some() && client.can(Scope::Images),"voice_choices":voices,"live_captions":app.captions.is_some(),"voice_dialog":app.captions.is_some() && c.stt.is_some() && c.tts.is_some(),"quick_voice":app.upstream.quick.is_some(),"version":env!("CARGO_PKG_VERSION"),"model":c.model,
         "device":client.id!="owner","agents_read":client.can(Scope::Agents),"watches":client.can(Scope::Agents)&&app.watches.is_some(),"agent_sessions":client.can(Scope::Agents) && app.sessions().is_some(),
         "search_configured":client.can(Scope::Search) && app.upstream.search_url.is_some(),"timezone":c.timezone,
         "spoken_turns":c.tts.is_some(), "transcription_configured":c.stt.is_some(),"speech_configured":c.tts.is_some()}),
@@ -339,6 +342,9 @@ async fn turn(
     };
     if let Some(intent) = crate::notes::parse(&input.text) {
         return actions::propose(app, client, input, intent).await;
+    }
+    if let Some(intent) = crate::dispatch::parse(&input.text) {
+        return actions::dispatch(app, client, input, intent).await;
     }
     history.retain(|turn| turn["private"] != true);
     if let Some(prompt) = images::description(&input.text) {
@@ -616,6 +622,7 @@ pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
         (None, None, None)
     };
     let renderer = images::Renderer::open(&db, config.image_url.as_deref()).await?;
+    crate::dispatch::migrate(&db).await?;
     let observer = crate::observer::Observer::open(config.connectors.as_deref())?;
     let watches = match &observer {
         Some(o) => Some(crate::watches::Watches::open(&db, o).await?),
@@ -652,6 +659,7 @@ pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
         .route("/v1/conversations", get(list))
         .route("/v1/conversations/{id}", get(history))
         .route("/v1/status", get(status))
+        .route("/v1/actions/{id}/receipt", get(actions::receipt))
         .route("/v1/actions/{id}/confirm", post(actions::confirm))
         .route("/v1/actions/{id}/cancel", post(actions::cancel))
         .route("/v1/images", get(images::list).post(images::create))

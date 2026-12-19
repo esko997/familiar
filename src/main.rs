@@ -1,6 +1,7 @@
 mod access;
 mod agents;
 mod client;
+mod dispatch;
 mod live;
 mod mcp;
 mod notes;
@@ -85,6 +86,8 @@ enum Action {
     Unwatch { id: String },
     /// Accept a specific unexpired proposal after reviewing its text.
     Confirm { id: String },
+    /// Reconcile a Side2 dispatch receipt without repeating an action.
+    Receipt { id: String },
     /// Discard a specific proposal.
     Cancel { id: String },
     /// Request a drawing. Use images or image to check progress.
@@ -284,6 +287,7 @@ async fn main() -> Result<()> {
         Dashboard => client.get("/v1/dashboard").await?,
         Status => client.get("/v1/status").await?,
         Draw { prompt, request_id } => client.draw(&prompt, request_id).await?,
+        Receipt { id } => client.receipt(&id).await?,
         Confirm { id } => client.decide(&id, true).await?,
         Cancel { id } => client.decide(&id, false).await?,
         Images => client.get("/v1/images").await?,

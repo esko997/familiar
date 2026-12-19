@@ -191,6 +191,7 @@ fn named_question_resolves_fresh_agent_and_does_not_guess_between_hosts() {
         tab_id: "4".into(),
         state: "working".into(),
         harness: "codex".into(),
+        round_end: None,
     };
     let mut s = Snapshot {
         hosts: vec!["lab".into()],

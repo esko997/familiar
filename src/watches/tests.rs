@@ -16,6 +16,7 @@ fn agent(state: &str) -> Agent {
         task: "assistant-dev".into(),
         state: state.into(),
         harness: "codex".into(),
+        round_end: None,
     }
 }
 
@@ -165,4 +166,26 @@ async fn capacity_and_retention() {
         .unwrap();
     expire(&db).await.unwrap();
     assert_eq!(w.list("a").await.unwrap()["watches"], json!([]));
+}
+
+#[tokio::test]
+async fn exact_round_outcome_and_interruption() {
+    let (db, w) = fixture().await;
+    let mut t = Tracker::default();
+    for outcome in ["ended", "completed", "failed", "cancelled", "interrupted"] {
+        let mut a = agent("working");
+        a.identity.session_id = "44/opaque/2".into();
+        let id = w.register("a", &a, from_ref(&a)).await.unwrap();
+        a.state = "idle".into();
+        if outcome == "interrupted" {
+            a.identity.session_id = "44/opaque/3".into();
+            a.round_end = Some("completed".into());
+        } else {
+            a.round_end = Some(outcome.into());
+        }
+        t.observe(&db, &[a], Instant::now()).await.unwrap();
+        let view = w.list("a").await.unwrap();
+        assert_eq!(view["watches"][0]["outcome"], outcome);
+        assert!(w.ack("a", &id).await.unwrap());
+    }
 }

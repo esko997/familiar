@@ -8,6 +8,7 @@
 //! No terminal attachment, transcript, prompt, input or control operations.
 //! A transition to idle is an observation, never proof of successful work.
 
+pub mod agent_api;
 mod protocol;
 
 use anyhow::{Result, ensure};
@@ -68,6 +69,7 @@ pub struct Agent {
     pub task: String,
     pub state: String,
     pub harness: String,
+    pub round_end: Option<String>,
 }
 
 #[derive(Clone)]
@@ -107,8 +109,20 @@ impl Observer {
         struct Config {
             url: String,
             host: String,
+            #[serde(default)]
+            use_agent_api: bool,
+            peers: Option<serde_json::Value>,
         }
         let c: Config = serde_json::from_slice(&fs::read(config)?)?;
+        if c.use_agent_api {
+            return agent_api::Client::observe(root)?
+                .map(agent_api::Client::start)
+                .transpose();
+        }
+        ensure!(
+            c.peers.is_none(),
+            "explicit peer routes require the Side2 agent API"
+        );
         Self::start(
             &c.url,
             &root.join("observer.token"),
