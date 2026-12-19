@@ -7,7 +7,8 @@ namespace {
 Companion face;
 Idle idle;
 Battery battery;
-bool panelOff = false, envelopeDrawn = false, pictureDrawn = false;
+bool panelOff = false, envelopeDrawn = false, watchDrawn = false,
+     pictureDrawn = false;
 uint32_t lastPoll = 0;
 uint32_t lastMotion = 0, lastBattery = 0, releaseAt = 0;
 bool timing = false, prequeued = false;
@@ -91,6 +92,10 @@ void submit(Job job, size_t bytes = 0, bool fastTest = false) {
   busy = true;
   if (job != Job::Voice)
     timing = false;
+  if (job == Job::Notification) {
+    show(Mode::Thinking, "Checking notices...");
+    return;
+  }
   if (job == Job::Picture) {
     show(Mode::Thinking, "Opening picture...");
     return;
@@ -100,6 +105,7 @@ void submit(Job job, size_t bytes = 0, bool fastTest = false) {
        : job == Job::Demo ? "Voice self-test"
                           : "One moment...");
 }
+bool viewingPanel() { return mode == Mode::Review || mode == Mode::Watch; }
 void clearReview() {
   action = {};
   reviewText = "";
@@ -109,14 +115,19 @@ void clearReview() {
 void reviewPage(size_t start, bool newPage) {
   reviewStart = start;
   reviewSeconds = action.secondsLeft(millis());
-  reviewNext =
-      face.review(message, reviewStart, reviewSeconds,
-                  action.id[0] ? "REVIEW" : "TEST REVIEW", "Confirm", "Cancel");
+  if (mode == Mode::Watch)
+    reviewNext = face.review(message, reviewStart, reviewSeconds,
+                             action.id[0] ? "WATCH" : "TEST WATCH",
+                             "Acknowledge", "Close");
+  else
+    reviewNext = face.review(message, reviewStart, reviewSeconds,
+                             action.id[0] ? "REVIEW" : "TEST REVIEW", "Confirm",
+                             "Cancel");
   if (newPage)
     reviewButtons.reset(millis());
 }
 
-void openReview() {
+void openReview(Mode panel = Mode::Review) {
   taps.clear();
   // Font2 lacks many Unicode glyphs. Keep unsupported symbols visible as
   // code points so two distinct targets never appear identical by omission.
@@ -133,16 +144,17 @@ void openReview() {
     show(Mode::Happy, "Preview unavailable");
     return;
   }
-  show(Mode::Review, visible);
+  show(panel, visible);
   reviewText = "";
   reviewPage(0, true);
 }
 
 void reviewChoice(ReviewButtons::Key key) {
+  const bool watch = mode == Mode::Watch;
   const unsigned seconds = action.secondsLeft(millis());
   if (!seconds) {
     clearReview();
-    show(Mode::Happy, "Request expired");
+    show(Mode::Happy, watch ? "Notice closed" : "Request expired");
     return;
   }
   if (key == ReviewButtons::Key::None) {
@@ -155,11 +167,23 @@ void reviewChoice(ReviewButtons::Key key) {
     reviewPage(reviewNext, true);
     return;
   }
-  Request request{confirm ? Job::Confirm : Job::Cancel, chosen, 0, action};
-  clearReview();
+  // Close leaves the notice pending. A watch ID must never reach the
+  // note confirmation or cancellation route, even on a timeout.
   stopLatch.stop(false, millis());
+  if (watch && !confirm) {
+    clearReview();
+    show(Mode::Happy, "Notice closed");
+    return;
+  }
+  const Job job = watch     ? Job::Acknowledge
+                  : confirm ? Job::Confirm
+                            : Job::Cancel;
+  Request request{job, chosen, 0, action};
+  clearReview();
   if (!request.action.id[0]) {
-    show(Mode::Happy, confirm ? "Test confirmed" : "Test canceled");
+    show(Mode::Happy, watch     ? "Test acknowledged"
+                      : confirm ? "Test confirmed"
+                                : "Test canceled");
     return;
   }
   if (busy || !WiFi.isConnected() || !xQueueSend(requests, &request, 0)) {
@@ -381,6 +405,12 @@ void handleUpdates() {
     busy = !update.done;
     if (stopLatch.discard(update.done))
       continue;
+    if (update.mode == Mode::Watch) {
+      action = update.action;
+      reviewText = update.message;
+      openReview(Mode::Watch);
+      continue;
+    }
     if (update.mode == Mode::Review) {
       // Speech may still be queued. No controls until the whole reply ends.
       action = update.action;
@@ -637,11 +667,12 @@ void tap() {
   else if (ready())
     show(Mode::Happy, "Hi! Hold to talk");
 }
-bool showEnvelope(uint32_t now) {
-  uint32_t at = attentionAt.load();
+bool showAlert(uint32_t now, uint32_t at) {
   return !panelOff && !pendingPress && ready() && !busy && !menu && verified &&
          WiFi.isConnected() && agentsRead.load() && at && now - at < 24000;
 }
+bool showEnvelope(uint32_t now) { return showAlert(now, attentionAt.load()); }
+bool showWatch(uint32_t now) { return showAlert(now, watchAt.load()); }
 bool showPictureButton() {
   return !panelOff && !pendingPress && ready() && !busy && !menu && verified &&
          WiFi.isConnected() && imagesEnabled.load();
@@ -658,7 +689,7 @@ void briefing() {
 }
 void touch() {
   auto detail = M5.Touch.getDetail();
-  if (mode == Mode::Review) {
+  if (viewingPanel()) {
     reviewChoice(reviewButtons.sample(millis(), detail.isPressed(),
                                       detail.wasPressed(), detail.x, detail.y));
     return;
@@ -674,6 +705,14 @@ void touch() {
     if (pictureDrawn && showPictureButton() && detail.x < 60 &&
         detail.y >= 30 && detail.y < 85) {
       openPicture();
+      return;
+    }
+    if (watchDrawn && detail.x >= 176 && detail.x < 230 && detail.y < 45) {
+      if (showWatch(millis())) {
+        taps.clear();
+        watchDrawn = false;
+        submit(Job::Notification);
+      }
       return;
     }
     if (envelopeDrawn && showEnvelope(millis()) && detail.x >= 230 &&
@@ -719,7 +758,7 @@ void touch() {
 }
 
 void connection() {
-  if (mode == Mode::Review || mode == Mode::Picture || pendingPress || menu ||
+  if (viewingPanel() || mode == Mode::Picture || pendingPress || menu ||
       !configured || busy || mode == Mode::Speaking || mode == Mode::Listening)
     return;
   if (mode == Mode::Error && taps.pending()) {
@@ -755,7 +794,7 @@ void command() {
         "current=%u level=%u preview=%d "
         "ota=%d page=%u slot=%s pending=%d imu=%d screen=%d battery=%d "
         "usb=%d fast=%d final_ms=%u first_ms=%u power_save=%d device=%d "
-        "agents=%d envelope=%d images=%d voice=%s\n",
+        "agents=%d envelope=%d watch=%d images=%d voice=%s\n",
         FAMILIAR_VERSION, int(M5.getBoard()), label(mode),
         int(WiFi.isConnected()), verified, int(M5.Mic.isEnabled()),
         int(M5.Speaker.isEnabled()), int(M5.Touch.isEnabled()),
@@ -768,7 +807,7 @@ void command() {
         battery.usb, chosen.quick, unsigned(capture.finalMs.load()),
         unsigned(capture.firstMs.load()), int(WiFi.getSleep()),
         scopedDevice.load(), agentsRead.load(), showEnvelope(millis()),
-        imagesEnabled.load(),
+        showWatch(millis()), imagesEnabled.load(),
         resolveProfile(menu ? draft : chosen, fastVoices.load()).id);
     return;
   }
@@ -791,17 +830,18 @@ void command() {
     face.screenshot();
     return;
   }
-  if (mode == Mode::Review) {
+  if (viewingPanel()) {
+    const bool watch = mode == Mode::Watch;
+    const bool primary = !strcmp(usb, watch ? "ack" : "confirm");
     // USB automation can exercise only the local fixture. Real requests
     // require a fresh physical touch on the device.
     if (action.id[0] || M5.Touch.getDetail().isPressed() ||
-        (strcmp(usb, "confirm") && strcmp(usb, "cancel"))) {
+        (!primary && strcmp(usb, watch ? "close" : "cancel"))) {
       Serial.println("REJECTED");
       return;
     }
     const uint32_t now = millis();
-    reviewButtons.sample(now, true, true, !strcmp(usb, "confirm") ? 230 : 70,
-                         205);
+    reviewButtons.sample(now, true, true, primary ? 230 : 70, 205);
     auto key = reviewButtons.sample(now, false, false, 0, 0);
     reviewChoice(key);
     Serial.println(key == ReviewButtons::Key::None ? "REJECTED" : "OK");
@@ -813,6 +853,15 @@ void command() {
       Serial.println("OK");
     } else
       Serial.println("REJECTED");
+    return;
+  }
+  if (!strcmp(usb, "watch") && ready()) {
+    action = {};
+    action.received = millis();
+    reviewText = "The workshop agent is idle. This sample is local. "
+                 "No notification will be acknowledged.";
+    openReview(Mode::Watch);
+    Serial.println("OK");
     return;
   }
   if (!strcmp(usb, "review") && ready()) {
@@ -971,7 +1020,7 @@ void loop() {
   connection();
   serialInput();
   uint32_t now = millis();
-  if (mode == Mode::Review) {
+  if (viewingPanel()) {
     idle.activity(now);
     delay(5);
     return;
@@ -1017,9 +1066,10 @@ void loop() {
   if (stage == Idle::Stage::Off && !panelOff) {
     M5.Display.sleep();
     panelOff = true;
-    envelopeDrawn = pictureDrawn = false;
+    watchDrawn = envelopeDrawn = pictureDrawn = false;
     lastPoll = 0;
     attentionAt.store(0);
+    watchAt.store(0);
     Serial.println("PANEL OFF");
   }
   if (panelOff) {
@@ -1039,10 +1089,11 @@ void loop() {
   if (now - lastFrame >= (mode == Mode::Doze ? 110 : 60)) {
     lastFrame = now;
     envelopeDrawn = showEnvelope(now);
+    watchDrawn = showWatch(now);
     pictureDrawn = showPictureButton();
     face.render(mode, now - entered, message, meter,
                 verified && WiFi.isConnected(), chosen.index, canStop(),
-                battery, envelopeDrawn, buffering, pictureDrawn);
+                battery, envelopeDrawn, watchDrawn, buffering, pictureDrawn);
     // Reaching the loop with a provisioned board and a drawn frame is a
     // local health check. A Wi-Fi or service outage must not cause rollback.
     if (ota::pending())

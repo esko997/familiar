@@ -23,7 +23,7 @@ const char *label(Mode mode) {
   static const char *names[] = {
       "SETUP",        "LINKING",  "READY",  "DOZING",   "LISTENING",
       "TRANSCRIBING", "THINKING", "ANSWER", "SPEAKING", "READY",
-      "OFFLINE",      "PICTURE",  "REVIEW", "SENDING"};
+      "OFFLINE",      "PICTURE",  "REVIEW", "SENDING",  "WATCH"};
   return names[unsigned(mode)];
 }
 bool Companion::begin() {
@@ -255,8 +255,8 @@ void Companion::caption(const String &text, uint32_t age) {
 }
 void Companion::render(Mode mode, uint32_t age, const String &text, float level,
                        bool online, uint8_t index, bool canStop,
-                       const Battery &battery, bool envelope, bool buffering,
-                       bool pictures) {
+                       const Battery &battery, bool envelope, bool watch,
+                       bool buffering, bool pictures) {
   float t = millis() * .001f;
   uint32_t since = millis() - heardAt;
   nod = mode == Mode::Listening && heardAt && since < 390
@@ -298,6 +298,15 @@ void Companion::render(Mode mode, uint32_t age, const String &text, float level,
     info = "MIC ON  LOCAL";
   else if (live)
     info = "MIC ON  " + String(age / 1000) + " / 15s";
+  if (watch) {
+    // Bell and clapper, with a separate touch target from the gold envelope.
+    image.fillCircle(202, 5, 3, rgb(aqua));
+    image.fillRoundRect(192, 6, 21, 17, 7, rgb(aqua));
+    image.fillRect(192, 15, 21, 6, rgb(aqua));
+    image.fillRoundRect(189, 20, 27, 4, 2, rgb(aqua));
+    image.fillRect(199, 25, 7, 3, rgb(cream));
+    image.fillCircle(213, 6, 5, rgb(violet));
+  }
   if (envelope) {
     image.fillRoundRect(244, 4, 37, 23, 4, rgb(gold));
     image.drawLine(245, 6, 262, 18, rgb(shade));

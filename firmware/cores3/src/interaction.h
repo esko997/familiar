@@ -2,6 +2,19 @@
 #include <atomic>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
+
+// The existing attention check carries only availability flags.
+// Ignore unknown or incomplete replies rather than guessing which alert fired.
+struct Attention {
+  bool input, watch;
+  static Attention parse(const char *text, size_t size) {
+    if (size == 13 && !memcmp(text, "watch+pending", 13))
+      return {true, true};
+    return {size == 7 && !memcmp(text, "pending", 7),
+            size == 5 && !memcmp(text, "watch", 5)};
+  }
+};
 
 // The hold must still be down when confirmed. A late release event alone
 // never grants the worker access to microphone audio.

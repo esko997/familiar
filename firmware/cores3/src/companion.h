@@ -19,7 +19,8 @@ enum class Mode {
   Error,
   Picture,
   Review,
-  Sending
+  Sending,
+  Watch
 };
 const char *label(Mode state);
 class Companion {
@@ -45,7 +46,7 @@ public:
   }
   void render(Mode mode, uint32_t age, const String &message, float level,
               bool online, uint8_t index, bool canStop, const Battery &battery,
-              bool envelope, bool buffering, bool pictures);
+              bool envelope, bool watch, bool buffering, bool pictures);
   // Draw one page. Return the next text offset, or zero on the last page.
   size_t review(const String &text, size_t start, unsigned seconds,
                 const char *title, const char *primary, const char *secondary);

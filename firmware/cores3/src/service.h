@@ -17,6 +17,8 @@ enum class Job {
   Stream,
   Demo,
   Briefing,
+  Notification,
+  Acknowledge,
   Picture,
   Confirm,
   Cancel,
@@ -49,7 +51,7 @@ extern Capture capture;
 extern std::atomic<bool> liveCaptions;
 extern std::atomic<uint8_t> fastVoices;
 extern std::atomic<bool> scopedDevice, agentsRead, imagesEnabled;
-extern std::atomic<uint32_t> attentionAt;
+extern std::atomic<uint32_t> attentionAt, watchAt;
 extern TaskHandle_t attentionWorker;
 void attentionTask(void *);
 bool changeToken(const char *token);

@@ -17,7 +17,7 @@ std::atomic<bool> liveCaptions{false};
 std::atomic<uint8_t> fastVoices{0};
 QueueHandle_t requests, updates;
 std::atomic<bool> scopedDevice{false}, agentsRead{false}, imagesEnabled{false};
-std::atomic<uint32_t> attentionAt{0};
+std::atomic<uint32_t> attentionAt{0}, watchAt{0};
 TaskHandle_t attentionWorker = nullptr;
 
 namespace {
@@ -138,7 +138,8 @@ int call(const char *path, const uint8_t *body = nullptr, size_t len = 0,
   http.setReuse(false);
   http.setConnectTimeout(6500);
   const bool action = !strncmp(path, "/v1/actions/", 12);
-  http.setTimeout(action ? 15000 : 64000);
+  const bool watch = !strncmp(path, "/v1/watches/", 12);
+  http.setTimeout(action || watch ? 15000 : 64000);
   http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
   http.addHeader("Authorization", String("Bearer ") + settings.token);
   if (body)
@@ -160,6 +161,8 @@ int call(const char *path, const uint8_t *body = nullptr, size_t len = 0,
         got = 0;
       }
     }
+  } else if (watch) {
+    failure = body ? "Acknowledgment unconfirmed" : "Notice unavailable";
   } else if (action) {
     failure = status == 404 || status == 410 ? "That request expired"
               : status == 403                ? "Permission denied"
@@ -183,7 +186,11 @@ int call(const char *path, const uint8_t *body = nullptr, size_t len = 0,
     failure = "Timed out. Try again";
   else if (status > 0)
     failure = "Service unavailable";
-  Serial.printf("HTTP %s %d %d\n", action ? "action" : path, status, got);
+  Serial.printf("HTTP %s %d %d\n",
+                action  ? "action"
+                : watch ? "watch"
+                        : path,
+                status, got);
   http.end();
   return stopLatch.cancelled() ? 0 : got;
 }
@@ -364,15 +371,51 @@ void process(Request req) {
     return;
   }
   auto profile = resolveProfile(req.choice, fastVoices.load());
-  if (req.job == Job::Confirm || req.job == Job::Cancel) {
+  if (req.job == Job::Notification) {
+    const int got = call("/v1/watches/next");
+    if (!got || deserializeJson(doc, jsonBuffer, got)) {
+      sendUpdate(Mode::Happy, "Notice unavailable", true);
+      return;
+    }
+    const char *text = doc["text"];
+    Update e{};
+    if (!text || !*text ||
+        strlen(text) != doc["text"].as<JsonString>().size() ||
+        !copyField(e.message, text)) {
+      sendUpdate(Mode::Happy, "Invalid notice", true);
+      return;
+    }
+    if (doc["watch_id"].isNull()) {
+      watchAt.store(0);
+      sendUpdate(Mode::Happy, text, true);
+      return;
+    }
+    const char *id = doc["watch_id"];
+    if (!ActionTicket::valid(id) ||
+        doc["watch_id"].as<JsonString>().size() != 36) {
+      sendUpdate(Mode::Happy, "Invalid notice", true);
+      return;
+    }
+    e.mode = Mode::Watch;
+    e.done = true;
+    e.action.received = millis();
+    copyField(e.action.id, id);
+    xQueueSend(updates, &e, portMAX_DELAY);
+    return;
+  }
+  if (req.job == Job::Confirm || req.job == Job::Cancel ||
+      req.job == Job::Acknowledge) {
     if (!ActionTicket::valid(req.action.id) ||
         !req.action.secondsLeft(millis())) {
       sendUpdate(Mode::Happy, "Request expired", true);
       return;
     }
     char path[64];
-    snprintf(path, sizeof path, "/v1/actions/%s/%s", req.action.id,
-             req.job == Job::Confirm ? "confirm" : "cancel");
+    if (req.job == Job::Acknowledge)
+      snprintf(path, sizeof path, "/v1/watches/%s/ack", req.action.id);
+    else
+      snprintf(path, sizeof path, "/v1/actions/%s/%s", req.action.id,
+               req.job == Job::Confirm ? "confirm" : "cancel");
     // Never repeat a decision after a lost response.
     int got = call(path, reinterpret_cast<const uint8_t *>("{}"), 2);
     if (!got) {
@@ -382,6 +425,8 @@ void process(Request req) {
     const char *text = deserializeJson(doc, jsonBuffer, got)
                            ? nullptr
                            : doc["text"].as<const char *>();
+    if (req.job == Job::Acknowledge && text && *text)
+      watchAt.store(0);
     sendUpdate(Mode::Answer,
                text && *text ? text : "Result unknown. Check before retrying",
                true);
@@ -550,7 +595,7 @@ void attentionTask(void *) {
     tls.setHandshakeTimeout(3);
     HTTPClient http;
     const uint32_t started = millis();
-    bool pending = false;
+    Attention pending{};
     if (WiFi.isConnected() && http.begin(tls, settings.address, settings.port,
                                          "/v1/agents/attention", true)) {
       http.setReuse(false);
@@ -558,11 +603,16 @@ void attentionTask(void *) {
       http.setTimeout(2500);
       http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
       http.addHeader("Authorization", String("Bearer ") + settings.token);
-      pending = http.GET() == 200 && http.getSize() == 7 &&
-                http.getString() == "pending";
+      const int size = http.GET() == 200 ? http.getSize() : -1;
+      if (size > 0 && size <= 13) {
+        const String reply = http.getString();
+        if (reply.length() == size_t(size))
+          pending = Attention::parse(reply.c_str(), reply.length());
+      }
       http.end();
     }
-    attentionAt.store(pending ? started : 0);
+    attentionAt.store(pending.input ? started : 0);
+    watchAt.store(pending.watch ? started : 0);
   }
 }
 
