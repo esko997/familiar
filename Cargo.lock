@@ -517,7 +517,7 @@ dependencies = [
 
 [[package]]
 name = "familiar"
-version = "0.16.0"
+version = "0.16.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -532,6 +532,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "strsim",
  "sqlx",
  "subtle",
  "tokio",

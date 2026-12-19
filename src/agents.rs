@@ -158,7 +158,7 @@ impl Feed {
         }
         if question.kind == Kind::Control {
             return Some(
-                "I can read agent status, but I can't send messages or take action.".into(),
+                "I can't perform that Side2 action as requested. Nothing was sent.".into(),
             );
         }
         Some(

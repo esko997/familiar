@@ -514,8 +514,20 @@ Try “Start a new agent shell under the Orchid Tools tab on lab,
 investigating the build”, “Dispatch an agent on lab to check the build”,
 “Message agent session 42 on lab saying Please run the tests”, or
 “Message existing agent garden-dev saying Please check the build”.
-Without a named host, requests target only the configured hub. A missing
-or ambiguous target requires a new request.
+You can also say “Create a new agent on lab to check the build” or
+“Spin up an agent in the Tools tab on lab.” Without a named host,
+requests target only the configured hub. Side2 launches a configured
+profile in an existing tab. Familiar cannot create spaces or tabs or set
+a custom shell name.
+
+Spoken requests can use a host alias, a unique tab title or a space and
+tab together. Familiar checks for a direct match first, then tries spoken
+numbers and initials such as “E S P thirty-two L E D matrix.” A close match
+for a host, space, tab, profile or agent name shows what Familiar heard and
+the resolved destination. Check the preview before confirming. Similar
+scores require a more specific request. Numeric session IDs stay exact.
+Matching leaves the task and message text unchanged. The server checks
+the same destination, session identity and grants again at confirmation.
 
 Use the same review and confirm flow as Notes. Confirming a launch with
 a task authorizes one message to that exact new session if it becomes ready within a short check.

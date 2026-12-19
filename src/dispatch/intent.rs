@@ -15,6 +15,7 @@ pub enum Intent {
         name: String,
         text: String,
     },
+    LaunchHelp,
     Invalid,
 }
 
@@ -31,7 +32,7 @@ fn strip<'a>(s: &'a str, prefixes: &[&str]) -> Option<&'a str> {
     prefixes.iter().find_map(|prefix| {
         let (head, tail) = s.split_at_checked(prefix.len())?;
         (head.eq_ignore_ascii_case(prefix)
-            && (tail.is_empty() || tail.starts_with([',', ':', ' ', '.'])))
+            && (tail.is_empty() || tail.starts_with([',', ':', ' ', '.', '?', '!'])))
         .then(|| tail.trim_start_matches([',', ' ']))
     })
 }
@@ -64,18 +65,44 @@ fn split_task(s: &str) -> (&str, Option<&str>) {
             }
         }
     }
-    (trim(s).trim_end_matches(['.', '?']), None)
+    (trim(s).trim_end_matches(['.', '?', '!']), None)
 }
 
 fn direct(s: &str) -> Option<Intent> {
+    if strip(
+        s,
+        &["agent name can be", "name the agent", "call the agent"],
+    )
+    .is_some()
+    {
+        return Some(Intent::LaunchHelp);
+    }
     let message = strip(s, &["message", "send a message to", "tell", "ask"]);
-    let mut s = message.or_else(|| strip(s, &["start", "dispatch", "launch"]))?;
+    let mut s = message.or_else(|| {
+        strip(
+            s,
+            &["start", "dispatch", "launch", "create", "spawn", "spin up"],
+        )
+    })?;
     for prefixes in [&["a", "an", "the"][..], &["new"]] {
         s = strip(s, prefixes).unwrap_or(s);
     }
     let existing = message.is_some() && strip(s, &["existing"]).is_some();
     if existing {
         s = strip(s, &["existing"])?;
+    }
+    if message.is_none() {
+        // A compound workspace request must never turn into a launch in
+        // the default tab, even if part of it sounds like a valid target.
+        let side = strip(s, &["side2", "side 2", "side two"]);
+        s = side.unwrap_or(s);
+        if strip(s, &["space", "tab", "shell"]).is_some()
+            && (side.is_some()
+                || cut(s, &["agent", "shell", "side2", "side two", "side 2"]).is_some())
+            || strip(s, &["agents", "agent shells"]).is_some()
+        {
+            return Some(Intent::LaunchHelp);
+        }
     }
     let s = strip(s, &["agent shell", "agent"])?;
     let (dest, body) = split_task(s);
@@ -103,8 +130,13 @@ fn direct(s: &str) -> Option<Intent> {
         });
     }
     let place = strip(dest, &["under", "in"]);
-    if place == Some("") || (place.is_none() && (!dest.is_empty() || host.is_none())) {
-        return Some(Intent::Invalid);
+    if place == Some("")
+        || (place.is_none() && (!dest.is_empty() || host.is_none()))
+        || place.is_some_and(|p| {
+            strip(p, &["a new tab", "a new space", "new tab", "new space"]).is_some()
+        })
+    {
+        return Some(Intent::LaunchHelp);
     }
     Some(Intent::Launch {
         host,

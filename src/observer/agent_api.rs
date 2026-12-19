@@ -206,13 +206,11 @@ impl Client {
         &self.endpoint.host
     }
 
-    /// Convert an operator-declared name or peer ID to the exact wire ID.
-    /// Calls require this resolved ID. No implicit fallback to the hub.
-    pub fn resolve(&self, alias: &str) -> Option<&str> {
+    pub fn host_names(&self) -> impl Iterator<Item = (&str, &str)> {
         self.routes
             .names
-            .get(&alias.to_ascii_lowercase())
-            .map(String::as_str)
+            .iter()
+            .map(|(name, host)| (name.as_str(), host.as_str()))
     }
 
     pub fn destination(&self, host: &str) -> Option<&Destination> {
@@ -320,7 +318,7 @@ impl Client {
     }
 
     async fn call(&self, host: &str, request: Value) -> Result<Value, Problem> {
-        if self.resolve(host) != Some(host) {
+        if !self.routes.names.values().any(|id| id == host) {
             return Err(Problem::Denied);
         }
         let write = match request["type"].as_str() {

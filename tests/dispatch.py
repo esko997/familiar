@@ -20,7 +20,7 @@ TASK = "investigating the status of $FOOBAR"
 MESSAGE = "Please check $FOOBAR: read only."
 LAUNCH = f"Please start a new agent shell under the orchid tools-lab tab on lab, {TASK}"
 SEND = f"Message existing agent garden-dev on hub saying {MESSAGE}"
-PEER = "peer-f0af"
+PEER = "studio-node1"
 
 
 class Connection(http.server.BaseHTTPRequestHandler):
@@ -192,6 +192,14 @@ def configure(folder, side, base):
                 "url": f"wss://127.0.0.1:{side.server_port}/v2",
                 "host": "hub",
                 "peers": {"lab": PEER},
+                "defaults": {
+                    "lab": {
+                        "space": "orchid",
+                        "tab": "tools-lab",
+                        "profile": "review",
+                        "restrict": {"space_id": "3", "tab_id": "8"},
+                    }
+                },
             }
         )
     )
@@ -238,7 +246,34 @@ def check(folder, base, side, guest):
 
     with daemon(base, folder):
         request(turns, launch, token=guest, code=403)
+        workspace = {
+            "text": "Start a new space tab and shell on Studio Node 1 to check $FOOBAR"
+        }
+        request(turns, workspace, token=guest, code=403)
+        help_turn = request(turns, workspace)
+        assert (
+            "existing Side2 tab" in help_turn["text"] and "action_id" not in help_turn
+        )
+        assert_redacted(help_turn["text"])
+        unknown = request(turns, {"text": "Create an agent on Studio Node Two"})
+        assert "action_id" not in unknown and "host" in unknown["text"]
         assert not side.ids
+
+        for hostname in ("Studio Node 1", "Studio Node One", "Studio Node Fun"):
+            text = f"Can you please create a new agent on {hostname} to Check $FOOBAR!"
+            proposal = request(turns, {"text": text})
+            preview = proposal["action_preview"]
+            assert (
+                PEER in preview
+                and hostname in preview
+                and "orchid / tools-lab" in preview
+            )
+            assert preview.endswith("Check $FOOBAR!")
+            assert ("close match" in proposal["text"]) == (
+                hostname == "Studio Node Fun"
+            )
+            assert request(route(proposal, "cancel"), {})["state"] == "cancelled"
+        assert not side.writes
         cancelled = request(turns, send)
         assert request(route(cancelled, "cancel"), {})["state"] == "cancelled"
         request(route(cancelled), {}, code=404)
@@ -248,7 +283,8 @@ def check(folder, base, side, guest):
         ambiguous = request(turns, send)
         assert "action_id" not in ambiguous and "several" in ambiguous["text"].lower()
         side.local.pop()
-        stale = request(turns, send)
+        stale = request(turns, {"text": SEND.replace("garden-dev", "garden deff")})
+        assert "close match" in stale["text"]
         side.local[0]["session_ref"] = "private-ref.replaced"
         assert request(route(stale), {})["state"] == "failed"
         assert not side.writes
@@ -299,9 +335,16 @@ def check(folder, base, side, guest):
         assert request(route(draft, "receipt")) == result
         assert len(side.writes) == 2
 
-        # No task for an unready shell, even with an older ready sibling.
+        # Recheck a fuzzy destination at confirmation. No task for an
+        # unready shell, even with an older ready sibling.
         side.ready = False
-        unready = request(turns, {"text": LAUNCH})
+        unready = request(
+            turns,
+            {
+                "text": f"Spawn an agent on Studio Node Fun in Orkid tools lap using reveiw, {TASK}"
+            },
+        )
+        assert "close match" in unready["text"] and PEER in unready["action_preview"]
         result = request(route(unready), {})
         assert result["state"] == "launched" and result["message_request_id"] is None
         assert len(side.writes) == 3 and side.writes[-1]["type"] == "agent.launch"
