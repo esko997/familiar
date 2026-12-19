@@ -692,3 +692,94 @@ mod tests {
         assert_eq!(f.view()["recent"]["observed_seconds"], 0);
     }
 }
+
+pub fn targets<'a>(
+    s: &'a crate::observer::Snapshot,
+    target: &str,
+) -> Vec<&'a crate::observer::Agent> {
+    matching(s, &intent::Utterance::new(target).terms())
+}
+
+/// Empty denotes the watch inbox. Match the control phrase separately from
+/// the target so unrelated "let me know" questions stay on the chat path.
+pub fn watch_target(text: &str, prior: &[&str]) -> Option<String> {
+    let tokens = words(text);
+    let phrase = tokens.join(" ");
+    let p = phrase
+        .trim_start_matches("hey familiar ")
+        .trim_start_matches("can you ")
+        .trim_start_matches("could you ")
+        .trim_start_matches("please ");
+    if matches!(
+        p,
+        "list my watches"
+            | "show my watches"
+            | "any agent notifications"
+            | "check my notifications"
+            | "what are my agent watches"
+            | "list agent watches"
+    ) {
+        return Some(String::new());
+    }
+    if let Some(target) = p
+        .strip_prefix("watch the agent ")
+        .or_else(|| p.strip_prefix("watch agent "))
+    {
+        return Some(target.into());
+    }
+    let rest = [
+        "let me know when ",
+        "notify me when ",
+        "tell me when ",
+        "alert me when ",
+    ]
+    .iter()
+    .find_map(|prefix| p.strip_prefix(prefix))?;
+    if !(rest
+        .split_whitespace()
+        .any(|word| matches!(word, "agent" | "shell" | "side2" | "session"))
+        || rest.contains("current round")
+        || !prior.is_empty())
+    {
+        return None;
+    }
+    let target = [
+        " is done",
+        " s done",
+        " is finished",
+        " is idle",
+        " finishes",
+        " has finished",
+        " completes",
+        " stops working",
+        " needs input",
+        " becomes idle",
+    ]
+    .iter()
+    .filter_map(|p| rest.split_once(p).map(|(name, _)| name))
+    .min_by_key(|s| s.len())?;
+    if matches!(target, "it" | "that agent" | "that session" | "they") {
+        return prior.first().map(|q| q.to_string());
+    }
+    Some(target.to_owned())
+}
+
+#[cfg(test)]
+mod watch_questions {
+    use super::*;
+    #[test]
+    fn select_only_clear_agent_watches() {
+        let q = "Please let me know when the pocket-dev agent is done with its current round.";
+        assert_eq!(
+            watch_target(q, &[]).as_deref(),
+            Some("the pocket dev agent")
+        );
+        assert_eq!(
+            watch_target("Notify me when it finishes", &["how is pocket-dev?"]).as_deref(),
+            Some("how is pocket-dev?")
+        );
+        assert_eq!(watch_target("Show my watches", &[]).as_deref(), Some(""));
+        assert!(watch_target("let me know when the timer is done", &[]).is_none());
+        assert!(watch_target("watch a video", &[]).is_none());
+    }
+}

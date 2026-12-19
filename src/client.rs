@@ -57,6 +57,22 @@ impl Client {
             .json()
             .await?)
     }
+    pub async fn watch(&self, target: &str) -> Result<Value> {
+        let req = self
+            .http
+            .post(format!("{}/v1/watches", self.base))
+            .json(&json!({"target":target}));
+        Ok(self.send(req).await?.json().await?)
+    }
+    pub async fn remove_watch(&self, id: &str, ack: bool) -> Result<Value> {
+        let id = uuid::Uuid::parse_str(id)?;
+        let op = if ack { "ack" } else { "cancel" };
+        let req = self
+            .http
+            .post(format!("{}/v1/watches/{id}/{op}", self.base))
+            .json(&json!({}));
+        Ok(self.send(req).await?.json().await?)
+    }
     pub async fn decide(&self, id: &str, confirm: bool) -> Result<Value> {
         let id = uuid::Uuid::parse_str(id)?;
         let op = if confirm { "confirm" } else { "cancel" };

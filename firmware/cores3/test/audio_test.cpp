@@ -13,6 +13,18 @@
 #include <vector>
 
 static void reviewTest() {
+  Attention attention = Attention::parse("watch+pending", 13);
+  assert(attention.watch && attention.input);
+  attention = Attention::parse("watch", 5);
+  assert(attention.watch && !attention.input);
+  attention = Attention::parse("pending", 7);
+  assert(!attention.watch && attention.input);
+  for (auto value :
+       {"", "clear", "unavailable", "watch+", "watch+pen", "watch pending"}) {
+    attention = Attention::parse(value, strlen(value));
+    assert(!attention.watch && !attention.input);
+  }
+
   assert(ActionTicket::valid("01234567-89AB-4cde-9abc-def012345678"));
   for (const char *bad : {"", "confirm", "01234567-89ab-4cde-9abc-def01234567/",
                           "01234567_89ab-4cde-9abc-def012345678",

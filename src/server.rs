@@ -2,6 +2,7 @@ mod actions;
 mod dashboard;
 mod dialog;
 mod images;
+mod watch;
 use crate::{AUDIO_LIMIT, Ask, Serve, Turn, http, spoken, store, upstream::Providers};
 use crate::{
     access::{Access, Identity, Scope},
@@ -32,6 +33,7 @@ pub enum Failure {
     NoFirmware,
     NoImage,
     NoAction,
+    NoWatch,
     Conflict,
     Busy,
     Unavailable,
@@ -62,6 +64,7 @@ impl IntoResponse for Failure {
             Forbidden => (StatusCode::FORBIDDEN, "permission denied"),
             BadInput => (StatusCode::BAD_REQUEST, "invalid input"),
             NoFirmware => (StatusCode::NOT_FOUND, "no firmware available"),
+            NoWatch => (StatusCode::NOT_FOUND, "Watch unavailable"),
             NoAction => (StatusCode::NOT_FOUND, "Action unavailable or expired"),
             NoImage => (StatusCode::NOT_FOUND, "image not found"),
             NotFound => (StatusCode::NOT_FOUND, "conversation not found"),
@@ -86,6 +89,7 @@ struct App {
     renderer: Option<images::Renderer>,
     agents: Feed,
     observer: Option<crate::observer::Observer>,
+    watches: Option<crate::watches::Watches>,
     db: sqlx::SqlitePool,
     upstream: Providers,
     turns: Semaphore,
@@ -129,6 +133,9 @@ async fn auth(
         "/v1/dashboard"
         | "/v1/dashboard/conversations"
         | "/v1/dashboard/conversations/{owner}/{id}" => client.can(Dashboard),
+        "/v1/watches" | "/v1/watches/next" | "/v1/watches/{id}/ack" | "/v1/watches/{id}/cancel" => {
+            client.can(Agents)
+        }
         "/v1/agents" if request.method() == Method::PUT => client.can(Publish),
         "/v1/agents" | "/v1/agents/sessions" | "/v1/agents/attention" | "/v1/agents/briefing" => {
             client.can(Agents)
@@ -185,7 +192,19 @@ async fn sessions(State(app): State<Shared>) -> Json<Value> {
 async fn agents(State(app): State<Shared>) -> Json<Value> {
     Json(app.agents.view())
 }
-async fn attention(State(app): State<Shared>) -> &'static str {
+async fn attention(
+    State(app): State<Shared>,
+    Extension(client): Extension<Identity>,
+) -> &'static str {
+    if let Some(w) = &app.watches
+        && w.pending(&client.id).await.unwrap_or(false)
+    {
+        return if app.agents.attention().is_some_and(|n| n > 0) {
+            "watch+pending"
+        } else {
+            "watch"
+        };
+    }
     match app.agents.attention() {
         Some(0) => "clear",
         Some(_) => "pending",
@@ -203,7 +222,7 @@ async fn status(State(app): State<Shared>, Extension(client): Extension<Identity
     }
     Json(
         json!({"name":"Familiar","notes":app.actions.notes.is_some() && client.can(Scope::Notes),"image_generation":app.renderer.is_some() && client.can(Scope::Images),"voice_choices":voices,"live_captions":app.captions.is_some(),"voice_dialog":app.captions.is_some() && c.stt.is_some() && c.tts.is_some(),"quick_voice":app.upstream.quick.is_some(),"version":env!("CARGO_PKG_VERSION"),"model":c.model,
-        "device":client.id!="owner","agents_read":client.can(Scope::Agents),"agent_sessions":client.can(Scope::Agents) && app.sessions().is_some(),
+        "device":client.id!="owner","agents_read":client.can(Scope::Agents),"watches":client.can(Scope::Agents)&&app.watches.is_some(),"agent_sessions":client.can(Scope::Agents) && app.sessions().is_some(),
         "search_configured":client.can(Scope::Search) && app.upstream.search_url.is_some(),"timezone":c.timezone,
         "spoken_turns":c.tts.is_some(), "transcription_configured":c.stt.is_some(),"speech_configured":c.tts.is_some()}),
     )
@@ -348,6 +367,9 @@ async fn turn(
         .take_while(|t| t["agent_status"] == true)
         .filter_map(|t| t["user"].as_str())
         .collect();
+    if let Some(target) = crate::agents::watch_target(&input.text, &previous) {
+        return watch::spoken(app, client, input, &target).await;
+    }
     if let Some(answer) = app
         .sessions()
         .filter(|_| agents)
@@ -594,13 +616,19 @@ pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
         (None, None, None)
     };
     let renderer = images::Renderer::open(&db, config.image_url.as_deref()).await?;
+    let observer = crate::observer::Observer::open(config.connectors.as_deref())?;
+    let watches = match &observer {
+        Some(o) => Some(crate::watches::Watches::open(&db, o).await?),
+        None => None,
+    };
     let app = Arc::new(App {
         renderer,
         actions: actions::Actions::open(config.connectors.as_deref())?,
         access,
         activity: dashboard::Activity::new(),
         agents: Feed::default(),
-        observer: crate::observer::Observer::open(config.connectors.as_deref())?,
+        observer,
+        watches,
         captions,
         capture: Semaphore::new(1),
         db: db.clone(),
@@ -642,6 +670,10 @@ pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
                 .put(publish)
                 .layer(DefaultBodyLimit::max(128 * 1024)),
         )
+        .route("/v1/watches", get(watch::list).post(watch::create))
+        .route("/v1/watches/next", get(watch::next))
+        .route("/v1/watches/{id}/ack", post(watch::ack))
+        .route("/v1/watches/{id}/cancel", post(watch::cancel))
         .route("/v1/agents/sessions", get(sessions))
         .route("/v1/agents/attention", get(attention))
         .route("/v1/agents/briefing", get(briefing))

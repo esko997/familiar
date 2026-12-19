@@ -431,6 +431,36 @@ views after at most 18 seconds. Only display fields are returned. Neither
 terminal text nor internal session identifiers go to the model or clients.
 The independent activity feed still provides recent work and attention.
 
+### Agent watches
+
+“Please let me know when the pocket-dev agent is done with its current
+round” registers a one-shot watch. Try “Show my watches” to check for
+notices. On CoreS3 0.14 or newer a quiet bell appears on the normal
+attention poll while awake. Tap to read the oldest notification. Close
+keeps the notification and Acknowledge dismisses just that notice.
+The envelope continues to indicate pending input in Side2.
+
+| CLI | MCP | REST |
+| --- | --- | --- |
+| `watch pocket-dev` | `familiar_watch` | `POST /v1/watches` with `{"target":"pocket-dev"}` |
+| `watches` | `familiar_watches` | `GET /v1/watches` or peek at `GET /v1/watches/next` |
+| `ack ID` | `familiar_ack` | `POST /v1/watches/{id}/ack` with `{}` |
+| `unwatch ID` | `familiar_unwatch` | `POST /v1/watches/{id}/cancel` with `{}` |
+
+Watches require the direct observer and the `agents` scope. Only one
+unambiguous, working session can be selected per request. The watch
+follows the peer, daemon and session through a restart of Familiar.
+A blocked or exited state or at least six seconds of observed idle ends
+the watch. A connection loss alone never ends it. Brief transitions can
+be missed. A different daemon identity interrupts tracking. A prompt on
+screen may mean idle even if background work continues. Only the agent
+can establish whether the task succeeded.
+
+Each identity has its own inbox with at most 24 watches and notices in
+total. Watches expire after seven days and notifications after 30 days.
+`GET /v1/agents/attention` also supports `watch` and `watch+pending`.
+No Side2 input or attention flags are changed.
+
 ## Web search
 
 Ask “What are today's top news stories?” or “Search the web for the latest

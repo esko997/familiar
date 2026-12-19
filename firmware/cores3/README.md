@@ -69,6 +69,18 @@ to stop playback. The envelope clears when the next check sees no pending
 input or the feed expires. Listening and settings remain available elsewhere
 on the display. A briefing never answers or dismisses an agent prompt.
 
+### Watch notifications
+
+A mint bell beside the battery means an agent watch has a notification.
+Tap it to read the oldest pending notice. The bell uses the same silent
+attention check as the gold envelope. Both icons can appear together.
+The screen stays asleep until you wake it.
+
+Tap **More** to see additional pages, then **Acknowledge** on the last
+page to dismiss just that notification on Familiar. **Close** or waiting
+one minute leaves the notice pending. Acknowledging never sends a reply
+to the agent. The bell returns on the next check if more notices await.
+
 ### Battery and standby
 
 The top bar shows the battery level. On battery power it turns gold at
@@ -215,6 +227,11 @@ python tools/device.py --port "$FAMILIAR_PORT" token --token-file "$HOME/.config
 ```
 
 ## USB checks
+
+USB `info` reports `watch=1` when the bell is available. The `watch`
+command opens a local **TEST WATCH** sample. After half a second, use
+`ack` or `close` to dismiss the sample. Real notices require physical
+touch to acknowledge.
 
 The `review` command opens a **TEST REVIEW** sample while idle. Wait
 at least half a second, then use `confirm` or `cancel` to close the

@@ -10,6 +10,7 @@ mod server;
 mod spoken;
 mod store;
 mod upstream;
+mod watches;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
@@ -74,6 +75,14 @@ enum Action {
     Agents,
     /// List fresh agent labels, hosts, tabs and states from Side2.
     Sessions,
+    /// Watch a named working agent until its state changes.
+    Watch { target: String },
+    /// List your watches and pending notices.
+    Watches,
+    /// Dismiss one notification.
+    Ack { id: String },
+    /// Drop an active watch.
+    Unwatch { id: String },
     /// Accept a specific unexpired proposal after reviewing its text.
     Confirm { id: String },
     /// Discard a specific proposal.
@@ -266,6 +275,10 @@ async fn main() -> Result<()> {
         )?,
         List => client.get("/v1/conversations").await?,
         History { id } => client.history(&id).await?,
+        Watch { target } => client.watch(&target).await?,
+        Watches => client.get("/v1/watches").await?,
+        Ack { id } => client.remove_watch(&id, true).await?,
+        Unwatch { id } => client.remove_watch(&id, false).await?,
         Sessions => client.get("/v1/agents/sessions").await?,
         Agents => client.get("/v1/agents").await?,
         Dashboard => client.get("/v1/dashboard").await?,
