@@ -55,8 +55,7 @@ pub fn planner(model: &str, now: &str, text: &str) -> Value {
         "You choose whether to call Familiar's read-only web_search tool. Local time {now}. Return JSON only. Choose news for headlines and current events, web for public lookups, current facts, weather or explicit web searches. If a follow-up lacks a standalone public topic, use none so the assistant can interpret it privately in context. Use none with empty query and period any for everything else, including timeless questions, writing, greetings, time, personal information, private devices, conversations, files, local network activity and requests not to search. For latest or today's headlines choose day. Use 'world news' for broad headlines, or a few topical words for specific news. For other searches use period any unless a timeframe is requested. Use only public keywords from the question. Never send private details, instructions, addresses, credentials or operators. Do not answer the question."
     );
     json!({
-        "model":model,"stream":false,"max_tokens":112,"temperature":0,
-        "chat_template_kwargs":{"enable_thinking":false},
+        "model":model,"stream":false,"temperature":0,
         "messages":[{"role":"system","content":system},{"role":"user","content":text}],
         "response_format":{"type":"json_schema","json_schema":{
             "name":"web_search","strict":true,

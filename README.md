@@ -17,6 +17,20 @@ preview its voice, adjust the volume or install a
 [![Ready, hold to talk](firmware/cores3/docs/ready.png)](firmware/cores3/README.md)
 [![Moss in Settings](firmware/cores3/docs/moss.png)](firmware/cores3/README.md#choose-a-companion)
 
+## Choosing a chat model
+
+Set `FAMILIAR_MODEL` on the server or the `model` parameter in Switchyard
+to the exact alias reported by the provider at `/v1/models`. The default is
+`qwen4-35b-a3b-avalon`. With `muse-glimmer-1.5-30b`, Familiar requests
+low reasoning effort for both replies and search decisions and allows up to
+256 tokens for the search decision. These options affect only Familiar's
+requests. The choice of chat model leaves the speech workers unchanged.
+
+After switching models, check `familiar status` and test a general question,
+a spoken reply and a web lookup with source links. The readiness probe
+checks database access. A local agent briefing can work even when the
+chat provider is down.
+
 ## Use the installed client
 
 ```sh

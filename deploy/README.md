@@ -49,14 +49,14 @@ address. For HTTPS, generate the pair above in `$PWD/data` and add
 to the Podman run options.
 
 ```sh
-podman build -t localhost/familiar:0.9.1 .
+podman build -t localhost/familiar:0.9.2 .
 target/release/familiar init --token-file "$PWD/data/familiar.token"
 podman run --rm --cap-drop all --security-opt no-new-privileges \
   -p 127.0.0.1:8787:8787 -v "$PWD/data:/data:Z" \
   -e FAMILIAR_LLM_URL="$LLM_URL" \
   -e FAMILIAR_STT_URL=http://host.containers.internal:8881/v1 \
   -e FAMILIAR_TTS_URL=http://host.containers.internal:8880/v1 \
-  localhost/familiar:0.9.1
+  localhost/familiar:0.9.2
 ```
 
 ## Switchyard
@@ -69,7 +69,7 @@ runs as root in a rootless user namespace, maps to the operator account and
 drops all Linux capabilities.
 
 The template ID is `familiar`. Each deployed instance needs a different ID.
-Revision 12 uses Familiar 0.9.1 and keeps the [optional web search](../README.md#web-search)
+Revision 13 uses Familiar 0.9.2 and keeps the [optional web search](../README.md#web-search)
 settings introduced in revision 6. Set `search-url` to a trusted SearXNG endpoint ending in
 `/search` with JSON enabled. Use `off` (the default) to disable it. Set
 `timezone` to the operator's IANA zone, default UTC. No inbound search port
@@ -85,7 +85,7 @@ ownership. Restore an isolated pre-upgrade backup before using an older
 binary, and reconcile newer turns separately. After a move, update the
 Side2 daemon's HTTPS target and trust file if needed.
 
-Revision 12 requests the shared DRM render node `/dev/dri/renderD128`. Check
+Revision 13 requests the shared DRM render node `/dev/dri/renderD128`. Check
 its identity and Switchyard device grant for each target. The optional
 [speech bundle](../speech/README.md) lives in the read-only release directory.
 Set `speech-sha` to the SHA-256 of its manifest. Startup verifies that hash
@@ -126,13 +126,13 @@ Quadlet or Pod files.
    that data directory as described above.
 3. Check the SHA-256 against the actual copied file. Use absolute host paths
    for RELEASE_DIR and DATA_DIR. Use an unclaimed port and a specific private
-   address. The CLI below assumes a fresh placement with template revision 12
+   address. The CLI below assumes a fresh placement with template revision 13
    available and both speech providers on the target machine.
 
 ```sh
 switchyard spec validate - < deploy/switchyard.json
-switchyard template show familiar@12
-switchyard deploy plan --template familiar@12 --instance "$INSTANCE" \
+switchyard template show familiar@13
+switchyard deploy plan --template familiar@13 --instance "$INSTANCE" \
   --host "$HOST" --address http="$ADDRESS" --port http="$PORT" \
   --dataset release="$RELEASE_DIR" --dataset data="$DATA_DIR" \
   --param release-sha="$SHA" --param llm-url="$LLM_URL" \
@@ -189,7 +189,9 @@ An actual host migration needs the additional placement checks above.
 
 If an upgrade plan reports a foreign container label, inspect the deployment
 and verify ownership before proceeding. On Podman 6.2.1 the generated service
-container can carry the unit label. For a verified Familiar instance, a
-Switchyard stop followed by an upgrade of the staged placement and a
-Switchyard start avoids replacing the active service in place. Leave unknown
-containers alone and investigate any unexpected ownership or data changes.
+container can carry the unit label. Check for unexpired plans before stopping
+the service. A refresh plan reserves the instance until applied or expired.
+For a verified Familiar instance, stop it through Switchyard, upgrade the
+stopped placement, then start it again. Expect a fenced placement to stay
+fenced through the upgrade. Leave unknown containers alone and investigate
+any unexpected ownership or data changes.

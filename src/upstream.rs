@@ -12,6 +12,23 @@ use serde_json::{Value, json};
 
 pub const VOICES: [&str; 5] = ["af_heart", "bf_emma", "am_puck", "bm_fable", "am_fenrir"];
 
+// Muse uses a different chat template from Qwen. Without this option its
+// default effort can consume the entire search budget before producing JSON.
+fn configure_generation(body: &mut Value) {
+    let planner = body.get("response_format").is_some();
+    let muse = body["model"] == "muse-glimmer-1.5-30b";
+    body["chat_template_kwargs"] = if muse {
+        json!({"reasoning_effort":"low"})
+    } else {
+        json!({"enable_thinking":false})
+    };
+    body["max_tokens"] = match (planner, muse) {
+        (true, true) => json!(256),
+        (true, false) => json!(112),
+        (false, _) => json!(768),
+    };
+}
+
 pub struct Providers {
     pub config: Serve,
     pub decoder: Option<crate::live::Worker>,
@@ -140,15 +157,20 @@ impl Providers {
             messages.push(json!({"role":"assistant","content":row["assistant"]}));
         }
         messages.push(json!({"role":"user","content":question}));
-        let body = json!({"model":self.config.model,"messages":messages,"stream":opening.is_some(),
-            "max_tokens":768,"chat_template_kwargs":{"enable_thinking":false}});
+        let body =
+            json!({"model":self.config.model,"messages":messages,"stream":opening.is_some()});
         Ok((self.completion(body, opening).await?, sources))
     }
 
     async fn complete(&self, body: Value) -> Result<String> {
         self.completion(body, None).await
     }
-    async fn completion(&self, body: Value, opening: Option<spoken::Opening>) -> Result<String> {
+    async fn completion(
+        &self,
+        mut body: Value,
+        opening: Option<spoken::Opening>,
+    ) -> Result<String> {
+        configure_generation(&mut body);
         let response = self
             .client
             .post(format!(
@@ -237,5 +259,40 @@ impl Providers {
             return Err(Failure::Upstream);
         }
         Ok(bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_options_apply_to_search_and_both_answer_paths() {
+        for (model, options, budget) in [
+            (
+                "muse-glimmer-1.5-30b",
+                json!({"reasoning_effort":"low"}),
+                256,
+            ),
+            (
+                "qwen4-35b-a3b-avalon",
+                json!({"enable_thinking":false}),
+                112,
+            ),
+            ("unrelated-model", json!({"enable_thinking":false}), 112),
+        ] {
+            let mut plan = search::planner(model, "now", "a public question");
+            configure_generation(&mut plan);
+            assert_eq!(plan["chat_template_kwargs"], options);
+            assert_eq!(plan["max_tokens"], budget);
+            assert_eq!(plan["response_format"]["type"], "json_schema");
+            for stream in [false, true] {
+                let mut answer = json!({"model":model,"stream":stream});
+                configure_generation(&mut answer);
+                assert_eq!(answer["chat_template_kwargs"], options);
+                assert_eq!(answer["max_tokens"], 768);
+                assert_eq!(answer["stream"], stream);
+            }
+        }
     }
 }

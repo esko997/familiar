@@ -133,7 +133,14 @@ class Stub(http.server.BaseHTTPRequestHandler):
             assert self.path == "/v1/chat/completions"
             req = json.loads(data)
             messages = req["messages"]
+            model = ENV.get("FAMILIAR_MODEL", "qwen4-35b-a3b-avalon")
+            assert req["model"] == model
+            muse = model == "muse-glimmer-1.5-30b"
+            assert req["chat_template_kwargs"] == (
+                {"reasoning_effort": "low"} if muse else {"enable_thinking": False}
+            )
             if "response_format" in req:
+                assert req["max_tokens"] == (256 if muse else 112)
                 assert req["response_format"]["json_schema"]["name"] == "web_search"
                 assert (
                     len(messages) == 2 and "America/New_York" in messages[0]["content"]
@@ -924,8 +931,10 @@ def check(folder, base, *, tls):
         assert json.loads(cli("history", cid)) == history
         assert json.loads(cli("list"))["conversations"][0]["turns"] == 2
         check_spoken()
+    ENV["FAMILIAR_MODEL"] = "muse-glimmer-1.5-30b"
     check_search(base, folder)
     check_listen(base, folder)
+    del ENV["FAMILIAR_MODEL"]
     check_devices(folder, base, cid)
     print(
         f"PASS ({'HTTPS' if tls else 'HTTP'}): auth, limits, retries, failure isolation, MCP/CLI/REST continuity, WAV, cold restore"
