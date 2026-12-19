@@ -18,6 +18,21 @@ model calls and speech.
 3. Hold again to continue the conversation. A short tap wakes the companion
    or makes it wave. Hold to speak directly from a dark screen.
 
+### Pictures
+
+On a server with [drawings enabled](../../README.md#pictures) for this
+device, hold the screen and say “Draw a tiny robot exploring a forest.”
+Release to submit. When idle, tap the small landscape below the status
+label at the upper left. If it's still drawing, try again in a little
+while. Each tap checks the latest request, even after the board restarts.
+The picture fills a 240 × 240 square. Tap anywhere to dismiss it or wait
+one minute. The full-size PNG is available in the dashboard gallery if
+the administrator granted access.
+
+The device downloads only on demand and reuses the idle recording buffer.
+USB `info` reports `images=1` when the button is enabled. Use `picture`
+to open it and `tap` to close it.
+
 ### Silent envelope
 
 With [agent access](../../README.md#agent-status), the CoreS3 checks for

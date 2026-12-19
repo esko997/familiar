@@ -1,11 +1,13 @@
 [package]
 name = "familiar"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2024"
 publish = false
 description = "Local assistant service, CLI and MCP server"
 
 [dependencies]
+base64 = "0.22"
+png = "0.18"
 anyhow = "1"
 jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 axum = { version = "0.8", features = ["ws"] }

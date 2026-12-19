@@ -1,5 +1,6 @@
 mod dashboard;
 mod dialog;
+mod images;
 use crate::{AUDIO_LIMIT, Ask, Serve, Turn, http, spoken, store, upstream::Providers};
 use crate::{
     access::{Access, Identity, Scope},
@@ -28,6 +29,7 @@ pub enum Failure {
     Forbidden,
     NotFound,
     NoFirmware,
+    NoImage,
     Conflict,
     Busy,
     Unavailable,
@@ -58,6 +60,7 @@ impl IntoResponse for Failure {
             Forbidden => (StatusCode::FORBIDDEN, "permission denied"),
             BadInput => (StatusCode::BAD_REQUEST, "invalid input"),
             NoFirmware => (StatusCode::NOT_FOUND, "no firmware available"),
+            NoImage => (StatusCode::NOT_FOUND, "image not found"),
             NotFound => (StatusCode::NOT_FOUND, "conversation not found"),
             Conflict => (
                 StatusCode::CONFLICT,
@@ -76,6 +79,7 @@ impl IntoResponse for Failure {
 struct App {
     access: Access,
     activity: dashboard::Activity,
+    renderer: Option<images::Renderer>,
     agents: Feed,
     db: sqlx::SqlitePool,
     upstream: Providers,
@@ -109,6 +113,13 @@ async fn auth(
     };
     use Scope::*;
     let allowed = match path.as_str() {
+        "/v1/images" if request.method() == Method::POST => client.can(Images),
+        "/v1/images" => {
+            (client.can(Images) && client.can(History)) || !client.images_for.is_empty()
+        }
+        "/v1/images/{id}" | "/v1/images/{id}/png" | "/v1/images/{id}/preview" => {
+            client.can(Images) || !client.images_for.is_empty()
+        }
         "/v1/dashboard"
         | "/v1/dashboard/conversations"
         | "/v1/dashboard/conversations/{owner}/{id}" => client.can(Dashboard),
@@ -171,7 +182,7 @@ async fn status(State(app): State<Shared>, Extension(client): Extension<Identity
         voices.extend_from_slice(&piper.voices);
     }
     Json(
-        json!({"name":"Familiar","voice_choices":voices,"live_captions":app.captions.is_some(),"voice_dialog":app.captions.is_some() && c.stt.is_some() && c.tts.is_some(),"quick_voice":app.upstream.quick.is_some(),"version":env!("CARGO_PKG_VERSION"),"model":c.model,
+        json!({"name":"Familiar","image_generation":app.renderer.is_some() && client.can(Scope::Images),"voice_choices":voices,"live_captions":app.captions.is_some(),"voice_dialog":app.captions.is_some() && c.stt.is_some() && c.tts.is_some(),"quick_voice":app.upstream.quick.is_some(),"version":env!("CARGO_PKG_VERSION"),"model":c.model,
         "device":client.id!="owner","agents_read":client.can(Scope::Agents),
         "search_configured":client.can(Scope::Search) && app.upstream.search_url.is_some(),"timezone":c.timezone,
         "spoken_turns":c.tts.is_some(), "transcription_configured":c.stt.is_some(),"speech_configured":c.tts.is_some()}),
@@ -286,6 +297,26 @@ async fn turn(
         Some(id) => store::history(&app.db, &client.id, agents, id, 8).await?,
         None => vec![],
     };
+    if let Some(prompt) = images::description(&input.text) {
+        if !client.can(Scope::Images) {
+            return Err(Failure::Forbidden);
+        }
+        let renderer = app.renderer.as_ref().ok_or(Failure::Unavailable)?;
+        images::validate(prompt)?;
+        let reply = store::create(
+            &app.db,
+            &client.id,
+            false,
+            input,
+            "I’ve queued your picture. It should be ready in a little while.".into(),
+            vec![],
+            true,
+        )
+        .await?;
+        renderer.wake();
+        return Ok(reply);
+    }
+    history.retain(|t| t.get("image_id").is_none());
     let previous: Vec<_> = history
         .iter()
         .rev()
@@ -296,7 +327,7 @@ async fn turn(
         if !agents {
             return Err(Failure::Forbidden);
         }
-        return store::create(&app.db, &client.id, true, input, answer, vec![]).await;
+        return store::create(&app.db, &client.id, true, input, answer, vec![], false).await;
     }
     history.retain(|t| t["agent_status"] != true);
     let (answer, sources) = tokio::time::timeout(
@@ -311,7 +342,7 @@ async fn turn(
     )
     .await
     .map_err(|_| Failure::Timeout)??;
-    store::create(&app.db, &client.id, false, input, answer, sources).await
+    store::create(&app.db, &client.id, false, input, answer, sources, false).await
 }
 
 #[derive(Deserialize)]
@@ -371,7 +402,7 @@ async fn spoken_turn(
         .unwrap_or_default();
     Ok((
         [(header::CONTENT_TYPE, "application/vnd.familiar.spoken")],
-        spoken::packet(&answer.conversation_id, &text, cut, wav),
+        spoken::packet(&answer, &text, cut, wav),
     )
         .into_response())
 }
@@ -514,7 +545,9 @@ pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
     } else {
         (None, None, None)
     };
+    let renderer = images::Renderer::open(&db, config.image_url.as_deref()).await?;
     let app = Arc::new(App {
+        renderer,
         access,
         activity: dashboard::Activity::new(),
         agents: Feed::default(),
@@ -541,6 +574,10 @@ pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
         .route("/v1/conversations", get(list))
         .route("/v1/conversations/{id}", get(history))
         .route("/v1/status", get(status))
+        .route("/v1/images", get(images::list).post(images::create))
+        .route("/v1/images/{id}", get(images::status))
+        .route("/v1/images/{id}/png", get(images::png_file))
+        .route("/v1/images/{id}/preview", get(images::preview))
         .route("/v1/dashboard", get(dashboard::overview))
         .route("/v1/dashboard/conversations", get(dashboard::threads))
         .route(

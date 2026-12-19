@@ -49,14 +49,14 @@ address. For HTTPS, generate the pair above in `$PWD/data` and add
 to the Podman run options.
 
 ```sh
-podman build -t localhost/familiar:0.10.0 .
+podman build -t localhost/familiar:0.11.0 .
 target/release/familiar init --token-file "$PWD/data/familiar.token"
 podman run --rm --cap-drop all --security-opt no-new-privileges \
   -p 127.0.0.1:8787:8787 -v "$PWD/data:/data:Z" \
   -e FAMILIAR_LLM_URL="$LLM_URL" \
   -e FAMILIAR_STT_URL=http://host.containers.internal:8881/v1 \
   -e FAMILIAR_TTS_URL=http://host.containers.internal:8880/v1 \
-  localhost/familiar:0.10.0
+  localhost/familiar:0.11.0
 ```
 
 ## Switchyard
@@ -68,8 +68,24 @@ the application configuration and a separate writable dataset. The container
 runs as root in a rootless user namespace, maps to the operator account and
 drops all Linux capabilities.
 
+For [pictures](../README.md#pictures), set `image-url` to an existing
+trusted sd-server endpoint ending in `/sdapi/v1/txt2img`. The default
+is `off`. Some sd-server builds reject POST requests to the Podman
+hostname with HTTP 403 even when GET succeeds. For a same-host service
+use `getent hosts host.containers.internal` inside the container and set
+the endpoint to `http://<mapped-ip>:8189/sdapi/v1/txt2img` using that
+numeric address. Check the mapping again after relocation. Verify an
+actual drawing and PNG download before enabling device access. Keep
+origin restrictions enabled.
+
+No extra listener or model is installed. Check GPU capacity
+alongside the speech worker. The additive `image_jobs` table lives in
+the existing private database. Keep a copy of the registry before adding
+`images` or `images_for` and restore that registry before rolling back to
+a version earlier than 0.11.0.
+
 The template ID is `familiar`. Each deployed instance needs a different ID.
-Revision 15 uses Familiar 0.10.0 and keeps the [optional web search](../README.md#web-search)
+Revision 17 uses Familiar 0.11.0 and keeps the [optional web search](../README.md#web-search)
 settings introduced in revision 6. Set `search-url` to a trusted SearXNG endpoint ending in
 `/search` with JSON enabled. Use `off` (the default) to disable it. Set
 `timezone` to the operator's IANA zone, default UTC. No inbound search port
@@ -135,17 +151,18 @@ Quadlet or Pod files.
    that data directory as described above.
 3. Check the SHA-256 against the actual copied file. Use absolute host paths
    for RELEASE_DIR and DATA_DIR. Use an unclaimed port and a specific private
-   address. The CLI below assumes a fresh placement with template revision 15
+   address. The CLI below assumes a fresh placement with template revision 17
    available and both speech providers on the target machine.
 
 ```sh
 switchyard spec validate - < deploy/switchyard.json
-switchyard template show familiar@15
-switchyard deploy plan --template familiar@15 --instance "$INSTANCE" \
+switchyard template show familiar@17
+switchyard deploy plan --template familiar@17 --instance "$INSTANCE" \
   --host "$HOST" --address http="$ADDRESS" --port http="$PORT" \
   --dataset release="$RELEASE_DIR" --dataset data="$DATA_DIR" \
   --param release-sha="$SHA" --param llm-url="$LLM_URL" \
   --param speech-sha="${SPEECH_SHA:-off}" \
+  --param image-url="${FAMILIAR_IMAGE_URL:-off}" \
   --param search-url="${SEARXNG_URL:-off}" --param timezone="${FAMILIAR_TIMEZONE:-UTC}" \
   --param stt-url=http://host.containers.internal:8881/v1 \
   --param tts-url=http://host.containers.internal:8880/v1
@@ -173,7 +190,7 @@ familiar status
 ### Updating and relocating
 
 Use `switchyard deploy refresh-plan INSTANCE --param NAME=VALUE` for
-`llm-url`, `model`, `search-url`, `timezone`, `stt-url` or `tts-url`. Inspect the diff and restart
+`llm-url`, `model`, `image-url`, `search-url`, `timezone`, `stt-url` or `tts-url`. Inspect the diff and restart
 effect before running `refresh-apply`. Podman's host.containers.internal name
 addresses services on the same host. If moving just Familiar, switch the two
 speech URLs to the original host's reachable addresses and test them from

@@ -76,7 +76,7 @@ async fn headers(req: axum::extract::Request, next: Next) -> Response {
     );
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
-        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     ));
     res
 }
@@ -189,7 +189,7 @@ pub(super) async fn overview(
         "transcription":config.stt.is_some(), "local_decoder":app.upstream.decoder.is_some(),
         "speech":config.tts.is_some(), "fast_voices":quick, "captions":app.captions.is_some(),
         "clients":clients, "events":events, "agents":app.agents.view(),
-        "history_for":client.history_for
+        "image_generation":app.renderer.is_some(),"images_for":client.images_for,"history_for":client.history_for
     })))
 }
 

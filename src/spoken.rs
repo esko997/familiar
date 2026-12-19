@@ -145,10 +145,13 @@ pub async fn read(mut response: reqwest::Response, tx: Opening) -> Result<String
 
 // Length-delimited JSON followed by one aligned WAV, so the device can
 // play directly from PSRAM. A zero-length WAV leaves a text-only answer.
-pub fn packet(id: &str, text: &str, cut: usize, wav: &[u8]) -> Vec<u8> {
-    let mut header = json!({"conversation_id":id, "text":text, "opening_bytes":cut})
-        .to_string()
-        .into_bytes();
+pub fn packet(answer: &crate::Turn, text: &str, cut: usize, wav: &[u8]) -> Vec<u8> {
+    let mut meta =
+        json!({"conversation_id":answer.conversation_id, "text":text, "opening_bytes":cut});
+    if let Some(id) = &answer.image_id {
+        meta["image_id"] = json!(id);
+    }
+    let mut header = meta.to_string().into_bytes();
     header.resize(header.len().next_multiple_of(4), b' ');
     let mut out = Vec::with_capacity(4 + header.len() + wav.len());
     out.extend_from_slice(&(header.len() as u32).to_le_bytes());

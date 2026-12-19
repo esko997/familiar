@@ -2,7 +2,7 @@
 
 A personal assistant with a Rust daemon, a command line client and a stdio MCP
 server. All three ship in one executable. The daemon owns the SQLite store and
-talks to an OpenAI-compatible chat server. It supports Whisper, Kokoro and
+talks to an OpenAI-compatible chat server. It supports Whisper, Kokoro, [pictures](#pictures) and
 [web search through SearXNG](#web-search). Start a thread from the CLI and continue it from an MCP client or
 another HTTPS client using the same identity.
 
@@ -108,6 +108,9 @@ privately, keeping the registry outside source control.
   clips and can overlap with generation.
 * **Agents** shows the current read-only Side2 snapshot. Filters include
   host, project, task and requests for input. Stale snapshots expire.
+* **Gallery** appears when the token has an `images_for` grant. Open
+  a completed picture to save a PNG. Pictures are fetched on this tab
+  only. Leaving the gallery releases the in-memory image URLs.
 * **Conversations** is opt-in. Set `history_for` to the specific chat
   identities whose saved exchanges this credential may read, for example
   `["owner","cores3"]` if both are desired. This includes Side2 answers
@@ -121,6 +124,51 @@ lists the latest 50 permitted threads with last-question previews.
 `GET /v1/dashboard/conversations/{owner}/{id}` returns up to 50 turns.
 A dashboard credential cannot send messages, synthesize speech, publish
 status or retrieve firmware. Use a separate token for other clients.
+
+## Pictures
+
+Say **“Draw me a fox reading a book”** or **“Generate an image of a
+treehouse at sunset.”** Familiar acknowledges the request right away.
+On a [CoreS3](firmware/cores3/README.md#pictures), tap the landscape icon
+to check the newest request. Use the dashboard's **Gallery** tab to see
+earlier pictures and download full-size PNGs.
+
+Set `FAMILIAR_IMAGE_URL` (or `serve --image-url`) to the trusted endpoint
+of an existing sd-server, ending in `/sdapi/v1/txt2img`. Omit the setting
+to disable new drawings. Familiar sends the subject of an explicit request
+to this endpoint, without the conversation, credentials or audio. The
+provider can still log the subject. Use a private connection and check its
+logging and retention settings. This integration has no content filter.
+
+The owner can draw by default when configured. Add `images` to a speaker's
+`chat` scopes to let it draw and retrieve its own results. To show those
+pictures on a dashboard, set `"images_for":["cores3"]` on the dashboard
+identity, matching the speaker ID. The default is an empty list.
+Gallery access is independent of `history_for`. The user request and
+acknowledgement are saved as an exchange, so history readers can see the
+prompt. Gallery readers see pictures, device IDs, timestamps and states.
+
+```sh
+familiar draw 'A fox reading a book under a pine tree' --request-id fox-1
+familiar images
+familiar image "$IMAGE_ID"
+familiar image "$IMAGE_ID" -o fox.png
+```
+
+Use the returned `image_id` for `IMAGE_ID`. A drawing uses a fixed
+512 × 512, eight-step Euler request with CFG 1 and the discrete scheduler.
+One worker serves up to three outstanding jobs. Full queues return 429.
+Jobs progress from `queued` to `rendering` to `ready` or `failed`. The
+provider timeout is 150 seconds. Restarting Familiar marks unfinished
+jobs failed. Retrying a committed request ID returns the original turn,
+even after failure or expiry. Use a new key to request another picture.
+Stopping spoken playback does not cancel a submitted drawing.
+
+SQLite holds the last 24 successful pictures per identity, re-encoded
+without provider metadata. Older cleared images return 404. Earlier
+request text, retry keys and job records remain. Treat the database,
+its backups and downloaded files as private. Reducing gallery access
+requires editing the device registry and restarting the service.
 
 ## Connect an MCP client
 
@@ -142,6 +190,9 @@ daemon or open another port.
 | --- | --- | --- |
 | `familiar_status` | none | Reports the version, model, timezone and configured search and audio providers |
 | `familiar_dashboard` | none | Reads dashboard status and timing data with a dashboard token |
+| `familiar_draw` | `prompt`, optional `request_id` | Queues an explicit drawing request and saves the exchange |
+| `familiar_images` | none | Lists permitted picture jobs without prompts |
+| `familiar_image` | `image_id` | Returns an MCP image block when ready, otherwise job metadata |
 | `familiar_agents` | none | Reads current agent states, attention flags and a short briefing |
 | `familiar_conversations` | none | Lists up to 50 recent threads with counts and Unix timestamps |
 | `familiar_history` | `conversation_id` | Reads the last 50 exchanges in chronological order |
@@ -238,9 +289,10 @@ for a different device would give it that identity's context.
 | --- | --- |
 | `chat` | Own turns and follow-ups, audio, voice sockets and signed firmware |
 | `search` | Web lookup during chat, requires `chat` |
+| `images` | Draw, fetch own results by ID and preview the newest. Requires `chat`. Listing also requires `history` |
 | `history` | List and read this identity's stored conversations |
 | `agents` | Read the shared status view and ask about it in chat |
-| `dashboard` | Read-only service diagnostics, agent feed and explicitly granted histories. Use alone |
+| `dashboard` | Read-only service diagnostics, agent feed and explicitly granted histories or galleries. Use alone |
 | `publish` | Replace the status snapshot only, incompatible with every other scope |
 
 Each identity has its own conversation IDs and retry keys. The speaker
@@ -374,15 +426,20 @@ Authorization: Bearer <token>
 {"text":"Give me a dreamy chord.","request_id":"demo-1"}
 ```
 
-The response contains `turn_id`, `conversation_id`, `text` and optional `sources`. Supply the
+The response contains `turn_id`, `conversation_id`, `text` and optional `sources` or `image_id`. Supply the
 returned `conversation_id` in subsequent requests. The optional retry key is
-global to this personal instance. Repeat the same input with the same key to
+scoped to the requesting identity. Repeat the same input with the same key to
 retrieve a committed answer, including after restart. A different input returns
 409. A failed call never commits a partial row. If an upstream failure occurs
 before commit, a retry can repeat inference.
 
 | Endpoint | Contract |
 | --- | --- |
+| POST /v1/images | JSON with `prompt` (up to 1024 bytes) and optional `request_id`. Returns 202 with a turn and `image_id` |
+| GET /v1/images | Up to 50 permitted recent jobs, newest first |
+| GET /v1/images/{id} | State, ID, owner and timestamps |
+| GET /v1/images/{id}/png | PNG when ready, 202 while pending, 502 on failure |
+| GET /v1/images/{id}/preview | 240 × 240 RGB565 big-endian. Use `latest` for the drawing client's latest request |
 | GET /v1/conversations | Recent conversation summaries |
 | GET /v1/conversations/{id} | Recent exchanges, earliest first |
 | POST /v1/turns | JSON, maximum 8192 bytes of user text |

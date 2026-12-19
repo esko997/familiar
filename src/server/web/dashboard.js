@@ -2,6 +2,9 @@
 
 const $ = (id) => document.getElementById(id);
 const paths = {
+  picture: "M3 3h18v18H3z M3 17l5-5 3 3 4-5 6 7 M10 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0",
+  close: "M6 6l12 12 M6 18L18 6",
+  download: "M12 3v12 M7 10l5 5 5-5 M4 15v6h16v-6",
   grid: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
   chat: "M7 17l-4 4V6q0-3 3-3h12q3 0 3 3v8q0 3-3 3H7z M8 8h8m-8 4h5",
   pulse: "M2 12h5l3-9 4 18 3-9h5",
@@ -90,7 +93,7 @@ const labels = {
   speak: "Speech",
   transcribe: "Transcription",
 };
-const views = ["overview", "conversations", "agents", "activity"];
+const views = ["overview", "conversations", "agents", "activity", "gallery"];
 let session,
   data,
   threads = [],
@@ -108,6 +111,7 @@ function showToken(visible) {
 }
 function signOut(reason = "") {
   session?.abort.abort();
+  clearGallery();
   session = null;
   data = selected = null;
   threads = [];
@@ -143,7 +147,10 @@ function signOut(reason = "") {
   message("error", reason);
 }
 async function api(path, s) {
-  const response = await fetch("/v1/dashboard" + path, {
+  return (await authorized("/v1/dashboard" + path, s)).json();
+}
+async function authorized(url, s) {
+  const response = await fetch(url, {
     headers: { Authorization: "Bearer " + s.token },
     cache: "no-store",
     credentials: "omit",
@@ -156,7 +163,7 @@ async function api(path, s) {
     throw Error("denied");
   }
   if (!response.ok) throw Error("unavailable");
-  return response.json();
+  return response;
 }
 async function refresh() {
   const s = session;
@@ -176,6 +183,8 @@ async function refresh() {
       }
     }
     if (session !== s) return;
+    if (data?.images_for.join() !== snapshot.images_for.join()) clearGallery();
+    $("galleryNav").hidden = !snapshot.images_for.length;
     data = snapshot;
     failedHistory = updated === null;
     threads = updated || [];
@@ -215,13 +224,19 @@ async function refresh() {
 function navigate() {
   if (!data) return;
   let view = location.hash.slice(1);
-  if (!views.includes(view) || (view === "conversations" && !data.history_for.length))
+  if (
+    !views.includes(view) ||
+    (view === "gallery" && !data.images_for.length) ||
+    (view === "conversations" && !data.history_for.length)
+  )
     view = "overview";
   for (const name of views) $(name).hidden = name !== view;
   for (const link of document.querySelectorAll("nav a")) {
     if (link.hash === "#" + view) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
+  if (view === "gallery") loadGallery();
+  else clearGallery();
   document.title = view[0].toUpperCase() + view.slice(1) + " · Familiar";
 }
 function render() {
@@ -248,6 +263,7 @@ function render() {
         : "Character voices",
       data.speech,
     ),
+    service("picture", "Image generation", "Stable Diffusion API", data.image_generation),
     service("globe", "Web search", "SearXNG", data.search),
     item(
       "database",
@@ -611,4 +627,114 @@ if (
 ) {
   $("token").disabled = $("enter").disabled = true;
   message("error", "Open the HTTPS address to sign in over the network.");
+}
+
+const pictures = new Map();
+let loadingGallery;
+function closePicture() {
+  $("viewer").close();
+  $("full").removeAttribute("src");
+  $("download").removeAttribute("href");
+  $("download").removeAttribute("download");
+  $("pictureTitle").textContent = "";
+}
+$("closePicture").onclick = closePicture;
+$("viewer").oncancel = closePicture;
+function clearGallery() {
+  loadingGallery = null;
+  closePicture();
+  for (const url of pictures.values()) URL.revokeObjectURL(url);
+  pictures.clear();
+  $("pictures").replaceChildren();
+}
+function card(job) {
+  const label = job.owner + " · " + when(job.created_at);
+  const url = pictures.get(job.image_id);
+  const button = el("button", "picture panel");
+  if (url) {
+    const img = el("img");
+    img.src = url;
+    img.alt = "Open picture";
+    button.append(img);
+    button.onclick = () => {
+      $("pictureTitle").textContent = label;
+      $("full").src = $("download").href = url;
+      $("download").download = "familiar-" + job.image_id + ".png";
+      $("viewer").showModal();
+    };
+  } else {
+    button.disabled = true;
+    const failed = job.state === "failed";
+    const status = {
+      queued: "Queued",
+      rendering: "Drawing…",
+      failed: "Couldn’t draw this picture",
+      ready: "Loading…",
+    };
+    button.append(
+      el(
+        "span",
+        failed ? "placeholder warn" : "placeholder",
+        icon(failed ? "picture" : "star"),
+        status[job.state],
+      ),
+    );
+  }
+  button.append(el("small", "", label));
+  return button;
+}
+async function loadGallery() {
+  if (loadingGallery) return;
+  const run = (loadingGallery = {}),
+    s = session,
+    grid = $("pictures");
+  if (!grid.children.length) grid.append(empty("Loading pictures…"));
+  try {
+    const { images } = await (await authorized("/v1/images", s)).json();
+    if (run !== loadingGallery) return;
+    const active = new Set(images.map((j) => j.image_id));
+    for (const [id, url] of pictures) {
+      if (active.has(id)) continue;
+      if ($("full").src === url) closePicture();
+      URL.revokeObjectURL(url);
+      pictures.delete(id);
+    }
+    const buttons = images.map(card);
+    const focusIndex = Array.from(grid.children).indexOf(document.activeElement);
+    grid.replaceChildren(...buttons);
+    if (focusIndex >= 0) buttons[focusIndex]?.focus({ preventScroll: true });
+    if (!images.length)
+      grid.append(
+        empty("Your first picture goes here", "Try “Draw me a fox reading a book.”", "picture"),
+      );
+    // Bound concurrent downloads. Finished jobs are immutable until expiry.
+    const todo = images.entries();
+    async function worker() {
+      for (const [i, job] of todo) {
+        if (run !== loadingGallery) return;
+        if (job.state !== "ready" || pictures.has(job.image_id)) continue;
+        try {
+          const response = await authorized(
+            "/v1/images/" + encodeURIComponent(job.image_id) + "/png",
+            s,
+          );
+          const blob = await response.blob();
+          if (run !== loadingGallery) return;
+          if (blob.type !== "image/png") throw Error("invalid image");
+          pictures.set(job.image_id, URL.createObjectURL(blob));
+          buttons[i].replaceWith(card(job));
+        } catch {
+          if (run === loadingGallery) buttons[i].firstChild.textContent = "Unavailable · retrying";
+        }
+      }
+    }
+    await Promise.all([worker(), worker(), worker()]);
+  } catch {
+    if (run === loadingGallery) {
+      clearGallery();
+      grid.append(empty("Gallery unavailable", "Retrying automatically."));
+    }
+  } finally {
+    if (run === loadingGallery) loadingGallery = null;
+  }
 }

@@ -16,7 +16,7 @@ Capture capture;
 std::atomic<bool> liveCaptions{false};
 std::atomic<uint8_t> fastVoices{0};
 QueueHandle_t requests, updates;
-std::atomic<bool> scopedDevice{false}, agentsRead{false};
+std::atomic<bool> scopedDevice{false}, agentsRead{false}, imagesEnabled{false};
 std::atomic<uint32_t> attentionAt{0};
 TaskHandle_t attentionWorker = nullptr;
 
@@ -140,6 +140,11 @@ int call(const char *path, const uint8_t *body = nullptr, size_t len = 0,
         got = 0;
       }
     }
+  } else if (!strcmp(path, "/v1/images/latest/preview")) {
+    failure = status == 202   ? "Still drawing. Check again soon"
+              : status == 404 ? "Ask me to draw a picture"
+              : status == 502 ? "Drawing failed. Ask again"
+                              : "Picture unavailable";
   } else if (status == 401)
     failure = "Check Familiar token";
   else if (status == 429)
@@ -315,6 +320,7 @@ void process(Request req) {
       fail("Check voice services");
       return;
     }
+    imagesEnabled.store(doc["image_generation"] | false);
     scopedDevice.store(doc["device"] | false);
     agentsRead.store(doc["agents_read"] | false);
     fastVoice = doc["spoken_turns"] | false;
@@ -333,6 +339,19 @@ void process(Request req) {
     return;
   }
   auto profile = resolveProfile(req.choice, fastVoices.load());
+  if (req.job == Job::Picture) {
+    // The request queue gives this task exclusive use of the audio buffer
+    // until the UI consumes the update. Never present a partial frame.
+    constexpr size_t bytes = 240 * 240 * sizeof(uint16_t);
+    static_assert(bytes <= audio::capacity, "preview must fit");
+    int got =
+        call("/v1/images/latest/preview", nullptr, 0, false, sound, bytes);
+    if (got == bytes)
+      sendUpdate(Mode::Picture, "", true);
+    else
+      sendUpdate(Mode::Happy, got ? "Incomplete picture" : failure, true);
+    return;
+  }
   if (req.job == Job::Preview) {
     if (speak(profile.preview, profile))
       sendUpdate(Mode::Speaking, profile.preview, true);

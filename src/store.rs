@@ -75,7 +75,12 @@ pub async fn replay(db: &SqlitePool, owner: &str, agents: bool, ask: &Ask) -> Re
             .transpose()
             .map_err(|_| Failure::Database)?
             .unwrap_or_default();
+        let image_id = sqlx::query_scalar("SELECT turn_id FROM image_jobs WHERE turn_id=?")
+            .bind(&id)
+            .fetch_optional(db)
+            .await?;
         return Ok(Some(Turn {
+            image_id,
             sources,
             conversation_id: thread,
             turn_id: id,
@@ -92,6 +97,7 @@ pub async fn create(
     ask: Ask,
     answer: String,
     sources: Vec<Source>,
+    image: bool,
 ) -> Result<Turn> {
     let starts = ask.conversation_id.is_none();
     let thread = ask
@@ -120,6 +126,20 @@ pub async fn create(
             .execute(&mut *tx)
             .await?;
     }
+    if image {
+        // The turn INSERT already holds the write lock. Capacity and
+        // retry keys therefore cannot race a second submission.
+        let n = sqlx::query(
+            "INSERT INTO image_jobs(turn_id,state) SELECT ?, 'queued'
+            WHERE (SELECT count(*) FROM image_jobs WHERE state IN ('queued','rendering'))<3",
+        )
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+        if n.rows_affected() == 0 {
+            return Err(Failure::Busy);
+        }
+    }
     if !sources.is_empty() {
         sqlx::query("INSERT INTO turn_sources(turn_id,payload) VALUES(?,?)")
             .bind(&id)
@@ -129,6 +149,7 @@ pub async fn create(
     }
     tx.commit().await?;
     Ok(Turn {
+        image_id: image.then(|| id.clone()),
         sources,
         conversation_id: thread,
         turn_id: id,
@@ -158,8 +179,9 @@ pub async fn history(
     id: &str,
     limit: i64,
 ) -> Result<Vec<Value>> {
-    let rows: Vec<(String, String, String, i64, Option<String>, bool)> = sqlx::query_as(
-        "SELECT id,prompt,answer,created,payload,is_status FROM turns LEFT JOIN turn_sources ON turn_id=turns.id WHERE owner=? AND (is_status=0 OR ?) AND thread=? ORDER BY seq DESC LIMIT ?",
+    type Exchange = (String, String, String, i64, Option<String>, bool, bool);
+    let rows: Vec<Exchange> = sqlx::query_as(
+        "SELECT id,prompt,answer,created,payload,is_status,EXISTS(SELECT 1 FROM image_jobs WHERE turn_id=turns.id) FROM turns LEFT JOIN turn_sources ON turn_id=turns.id WHERE owner=? AND (is_status=0 OR ?) AND thread=? ORDER BY seq DESC LIMIT ?",
     )
     .bind(owner).bind(agents).bind(id)
     .bind(limit)
@@ -170,8 +192,11 @@ pub async fn history(
     }
     rows.into_iter()
         .rev()
-        .map(|(key, user, assistant, ts, sources, is_status)| {
+        .map(|(key, user, assistant, ts, sources, is_status, image)| {
             let mut turn = json!({"turn_id":key,"user":user,"assistant":assistant,"created_at":ts});
+            if image {
+                turn["image_id"] = json!(key);
+            }
             if is_status {
                 turn["agent_status"] = json!(true);
             }
@@ -241,9 +266,17 @@ mod tests {
                 text: format!("sample {i}"),
                 request_id: Some(i.to_string()),
             };
-            let reply = create(&db, "owner", false, ask, format!("answer {i}"), vec![])
-                .await
-                .unwrap();
+            let reply = create(
+                &db,
+                "owner",
+                false,
+                ask,
+                format!("answer {i}"),
+                vec![],
+                false,
+            )
+            .await
+            .unwrap();
             id = Some(reply.conversation_id);
         }
         let id = id.unwrap();

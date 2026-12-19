@@ -22,7 +22,7 @@ const uint32_t skies[][9] = {{0x152345, 0x19284f, 0x1d3059, 0x243966, 0x304475,
 const char *label(Mode mode) {
   static const char *names[] = {
       "SETUP",    "LINKING", "READY",    "DOZING", "LISTENING", "TRANSCRIBING",
-      "THINKING", "ANSWER",  "SPEAKING", "READY",  "OFFLINE"};
+      "THINKING", "ANSWER",  "SPEAKING", "READY",  "OFFLINE",   "PICTURE"};
   return names[unsigned(mode)];
 }
 bool Companion::begin() {
@@ -254,7 +254,8 @@ void Companion::caption(const String &text, uint32_t age) {
 }
 void Companion::render(Mode mode, uint32_t age, const String &text, float level,
                        bool online, uint8_t index, bool canStop,
-                       const Battery &battery, bool envelope, bool buffering) {
+                       const Battery &battery, bool envelope, bool buffering,
+                       bool pictures) {
   float t = millis() * .001f;
   uint32_t since = millis() - heardAt;
   nod = mode == Mode::Listening && heardAt && since < 390
@@ -308,7 +309,21 @@ void Companion::render(Mode mode, uint32_t age, const String &text, float level,
   for (int i = 0; i < 3; i++)
     image.fillRect(293 + i * 6, 17 - i * 4, 4, 4 + i * 4,
                    rgb(online ? aqua : shade));
+  if (pictures) {
+    image.fillRoundRect(11, 42, 36, 30, 4, rgb(cream));
+    image.fillRect(14, 45, 30, 22, rgb(shade));
+    image.fillCircle(21, 51, 3, rgb(gold));
+    image.fillTriangle(20, 66, 34, 51, 43, 66, rgb(aqua));
+    image.fillTriangle(14, 66, 23, 57, 32, 66, rgb(mint));
+  }
   caption(text, age);
+  image.pushSprite(0, 0);
+}
+void Companion::picture(const uint16_t *pixels) {
+  image.fillScreen(rgb(0x090f1c));
+  image.pushImage(40, 0, 240, 240, pixels);
+  image.drawLine(13, 13, 26, 26, rgb(cream));
+  image.drawLine(13, 26, 26, 13, rgb(cream));
   image.pushSprite(0, 0);
 }
 void Companion::screenshot() {

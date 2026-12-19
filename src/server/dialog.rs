@@ -175,7 +175,10 @@ async fn reply(
     // Only turn() commits history, and only after successful model completion.
     let (answer, early) = tokio::try_join!(turn(app, client, ask, Some(tx)), opening)?;
     let text = spoken::passage(&answer.text);
-    let meta = json!({"text":text,"conversation_id":answer.conversation_id});
+    let mut meta = json!({"text":text,"conversation_id":answer.conversation_id});
+    if let Some(id) = &answer.image_id {
+        meta["image_id"] = json!(id);
+    }
     send(playback.out, Message::Text(format!("A{meta}").into())).await?;
     let mut rest = match early {
         Some((line, true)) => text

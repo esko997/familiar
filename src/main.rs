@@ -70,6 +70,20 @@ enum Action {
     Dashboard,
     /// Read the current agent status and input requests.
     Agents,
+    /// Request a drawing. Use images or image to check progress.
+    Draw {
+        prompt: String,
+        #[arg(long)]
+        request_id: Option<String>,
+    },
+    /// List recent permitted image jobs without prompts.
+    Images,
+    /// Inspect a job or save the completed PNG to a new file.
+    Image {
+        id: String,
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
     /// Transcribe a WAV file via the configured recognizer.
     Transcribe { wav: PathBuf },
     /// Write a synthesized WAV to a new file.
@@ -117,6 +131,9 @@ pub struct Serve {
     stt: Option<String>,
     #[arg(long, env = "FAMILIAR_TTS_URL")]
     tts: Option<String>,
+    /// Full private sd-server /sdapi/v1/txt2img URL. Unset disables rendering.
+    #[arg(long, env = "FAMILIAR_IMAGE_URL")]
+    image_url: Option<String>,
     /// Directory containing optional local caption and fast-voice workers.
     #[arg(long, env = "FAMILIAR_SPEECH_DIR")]
     speech_dir: Option<PathBuf>,
@@ -143,6 +160,8 @@ pub struct Ask {
 pub struct Turn {
     conversation_id: String,
     turn_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image_id: Option<String>,
     text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sources: Vec<search::Source>,
@@ -235,6 +254,17 @@ async fn main() -> Result<()> {
         Agents => client.get("/v1/agents").await?,
         Dashboard => client.get("/v1/dashboard").await?,
         Status => client.get("/v1/status").await?,
+        Draw { prompt, request_id } => client.draw(&prompt, request_id).await?,
+        Images => client.get("/v1/images").await?,
+        Image { id, output } => {
+            let id = Uuid::parse_str(&id)?;
+            if let Some(file) = output {
+                let png = client.png(id).await?;
+                std::fs::File::create_new(file)?.write_all(&png)?;
+                return Ok(());
+            }
+            client.get(&format!("/v1/images/{id}")).await?
+        }
         Transcribe { wav } => client.transcribe(wav).await?,
         Speak {
             text,

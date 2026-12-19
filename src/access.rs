@@ -14,6 +14,7 @@ pub enum Scope {
     Agents,
     Publish,
     Dashboard,
+    Images,
 }
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -22,6 +23,8 @@ pub struct Identity {
     scopes: HashSet<Scope>,
     #[serde(default)]
     pub history_for: Vec<String>,
+    #[serde(default)]
+    pub images_for: Vec<String>,
 }
 impl Identity {
     pub fn can(&self, scope: Scope) -> bool {
@@ -43,8 +46,9 @@ impl Access {
             token: owner,
             identity: Identity {
                 id: "owner".into(),
-                scopes: [Chat, Search, History, Agents].into(),
+                scopes: [Chat, Search, History, Agents, Images].into(),
                 history_for: vec![],
+                images_for: vec![],
             },
         }];
         if let Some(file) = file {
@@ -64,7 +68,9 @@ impl Access {
                         && !client.scopes.is_empty()
                         && (!(client.can(Publish) || client.can(Dashboard))
                             || client.scopes.len() == 1)
-                        && (client.history_for.is_empty() || client.can(Dashboard))
+                        && ((client.history_for.is_empty() && client.images_for.is_empty())
+                            || client.can(Dashboard))
+                        && (!client.can(Images) || client.can(Chat))
                         && (!client.can(Search) || client.can(Chat))
                         && entries
                             .iter()
@@ -75,18 +81,22 @@ impl Access {
             }
         }
         for entry in &entries {
-            let owners = &entry.identity.history_for;
-            ensure!(
-                owners.len() <= 32
-                    && owners
-                        .iter()
-                        .enumerate()
-                        .all(|(i, id)| !owners[..i].contains(id)
-                            && entries
-                                .iter()
-                                .any(|e| e.identity.id == *id && e.identity.can(Scope::Chat))),
-                "invalid dashboard history grant"
-            );
+            for (owners, scope) in [
+                (&entry.identity.history_for, Chat),
+                (&entry.identity.images_for, Images),
+            ] {
+                ensure!(
+                    owners.len() <= 32
+                        && owners
+                            .iter()
+                            .enumerate()
+                            .all(|(i, id)| !owners[..i].contains(id)
+                                && entries
+                                    .iter()
+                                    .any(|e| e.identity.id == *id && e.identity.can(scope))),
+                    "invalid dashboard grant"
+                );
+            }
         }
         Ok(Self(entries))
     }

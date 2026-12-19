@@ -16,6 +16,7 @@ enum class Job {
   Stream,
   Demo,
   Briefing,
+  Picture,
   Bench,
   Legacy,
   Story,
@@ -42,7 +43,7 @@ extern StopLatch stopLatch;
 extern Capture capture;
 extern std::atomic<bool> liveCaptions;
 extern std::atomic<uint8_t> fastVoices;
-extern std::atomic<bool> scopedDevice, agentsRead;
+extern std::atomic<bool> scopedDevice, agentsRead, imagesEnabled;
 extern std::atomic<uint32_t> attentionAt;
 extern TaskHandle_t attentionWorker;
 void attentionTask(void *);

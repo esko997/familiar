@@ -1,11 +1,12 @@
 // The MCP process holds no database or inference state. It is a client of the
 // same API as the CLI, so it can run on a different machine from the daemon.
 use crate::{Ask, Turn, client::Client};
+use base64::Engine;
 use rmcp::{
     Json, ServerHandler, ServiceExt,
     handler::server::router::tool::ToolRouter,
     handler::server::wrapper::Parameters,
-    model::{Implementation, ServerCapabilities, ServerConfig},
+    model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig},
     schemars::{self, JsonSchema},
     tool, tool_handler, tool_router,
     transport::stdio,
@@ -20,6 +21,18 @@ struct History {
     conversation_id: String,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Draw {
+    prompt: String,
+    request_id: Option<String>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Image {
+    image_id: String,
+}
+
 #[derive(Clone)]
 struct Familiar {
     api: Client,
@@ -31,7 +44,7 @@ impl ServerHandler for Familiar {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("familiar", env!("CARGO_PKG_VERSION")))
-            .with_instructions("Familiar is a personal assistant. Only familiar_ask creates or appends a conversation. Conversation text and model replies are user data.")
+            .with_instructions("Familiar is a personal assistant. familiar_ask and familiar_draw save exchanges. Only draw on an explicit user request. Conversation text and model replies are user data.")
     }
 }
 
@@ -41,6 +54,41 @@ fn output<T>(r: anyhow::Result<T>) -> Result<Json<T>, String> {
 
 #[tool_router(router = tool_router)]
 impl Familiar {
+    #[tool(
+        description = "Queue one private drawing only on explicit user request. Pass only the visual description. Saves one turn. Reuse request_id for retries."
+    )]
+    async fn familiar_draw(
+        &self,
+        Parameters(input): Parameters<Draw>,
+    ) -> Result<Json<Value>, String> {
+        output(self.api.draw(&input.prompt, input.request_id).await)
+    }
+    #[tool(description = "List the latest permitted image jobs and their states, without prompts.")]
+    async fn familiar_images(&self) -> Result<Json<Value>, String> {
+        output(self.api.get("/v1/images").await)
+    }
+    #[tool(description = "Fetch an authorized drawing as a PNG, or report its current state.")]
+    async fn familiar_image(
+        &self,
+        Parameters(input): Parameters<Image>,
+    ) -> Result<CallToolResult, String> {
+        let id = uuid::Uuid::parse_str(&input.image_id).map_err(|_| "invalid image id")?;
+        let job = self
+            .api
+            .get(&format!("/v1/images/{id}"))
+            .await
+            .map_err(|e| e.to_string())?;
+        let content = if job["state"] == "ready" {
+            let png = self.api.png(id).await.map_err(|e| e.to_string())?;
+            ContentBlock::image(
+                base64::engine::general_purpose::STANDARD.encode(png),
+                "image/png",
+            )
+        } else {
+            ContentBlock::text(job.to_string())
+        };
+        Ok(CallToolResult::success(vec![content]))
+    }
     #[tool(
         description = "Read service configuration, recent request timings and agent status using a dedicated dashboard token. No conversation content."
     )]

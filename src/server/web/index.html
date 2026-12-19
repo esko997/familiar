@@ -46,6 +46,7 @@
             <a href="#conversations" id="historyNav"><span data-icon="chat"></span>Conversations</a>
             <a href="#agents"><span data-icon="network"></span>Agents</a>
             <a href="#activity"><span data-icon="pulse"></span>Activity</a>
+            <a href="#gallery" id="galleryNav" hidden><span data-icon="picture"></span>Gallery</a>
           </nav>
           <div class="tools">
             <span id="sync" role="status"></span>
@@ -180,6 +181,21 @@
             outgoing audio packet. Synthesis can overlap with generation and includes all speech
             clips.
           </p>
+        </section>
+        <section id="gallery" hidden>
+          <div class="heading">
+            <h1>Gallery</h1>
+            <p>Ask Familiar to draw a picture. The latest 24 pictures per device stay here.</p>
+          </div>
+          <div id="pictures"></div>
+          <dialog id="viewer" aria-labelledby="pictureTitle">
+            <div class="row">
+              <h2 id="pictureTitle"></h2>
+              <button id="closePicture" aria-label="Close picture" data-icon="close"></button>
+            </div>
+            <img id="full" alt="Generated picture" />
+            <a id="download" download><span data-icon="download"></span>Save PNG</a>
+          </dialog>
         </section>
       </main>
       <footer class="wrap">

@@ -24,3 +24,13 @@ CREATE TABLE IF NOT EXISTS device_requests (
     turn_id TEXT NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
     PRIMARY KEY (owner, request_key)
 );
+
+-- An image request and its acknowledgement commit together. Retired results
+-- keep their job IDs so a retried request cannot start another render.
+CREATE TABLE IF NOT EXISTS image_jobs (
+    turn_id TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
+    state TEXT NOT NULL CHECK (state IN ('queued','rendering','ready','failed','expired')),
+    finished INTEGER,
+    png BLOB
+);
+CREATE INDEX IF NOT EXISTS image_states ON image_jobs(state);

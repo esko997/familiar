@@ -11,6 +11,7 @@ import time
 import urllib.request
 from pathlib import Path
 
+from picture_fixture import fixture_png
 from playwright.sync_api import sync_playwright
 
 
@@ -40,7 +41,7 @@ def exercise(browser, url, key, operations):
     page.wait_for_selector("#error")
     enter(operations)
     page.wait_for_selector("#overview")
-    assert not page.is_visible("#historyNav")
+    assert not page.is_visible("#historyNav") and not page.is_visible("#galleryNav")
     assert "Waiting for a voice reply" in page.inner_text("#performance")
     capture(page, "empty")
     page.click("#logout")
@@ -74,6 +75,23 @@ def exercise(browser, url, key, operations):
     page.click("#refresh")
     page.wait_for_selector(".chart")
     capture(page, "overview")
+    page.click("#galleryNav")
+    page.wait_for_selector(".picture img")
+    assert page.locator(".picture").count() == 4
+    assert "Drawing" in page.inner_text("#pictures")
+    capture(page, "gallery")
+    page.click(".picture img")
+    page.wait_for_selector("#viewer[open]")
+    assert page.locator("#full").evaluate("img => img.naturalWidth") == 512
+    with page.expect_download() as saved:
+        page.click("#download")
+    assert saved.value.path().read_bytes() == fixture_png()
+    page.keyboard.press("Escape")
+    page.set_viewport_size({"width": 320, "height": 810})
+    capture(page, "gallery320")
+    page.click("nav a[href='#overview']")
+    page.wait_for_selector("#overview")
+    assert not page.locator("#pictures img").count()
     for width in [1024, 810, 390, 320]:
         page.set_viewport_size({"width": width, "height": 810})
         capture(page, f"overview{width}")
@@ -127,6 +145,8 @@ def test(folder):
                 "token": secrets.token_hex(32),
             }
         )
+    devices[0]["identity"]["scopes"].append("images")
+    devices[1]["identity"]["images_for"] = ["speaker"]
     registry = folder / "devices.json"
     registry.write_text(json.dumps(devices))
     db = folder / "history.db"
@@ -183,6 +203,11 @@ def test(folder):
                                 [{"title": "invalid", "url": "javascript:alert(1)"}]
                             ),
                         ),
+                    )
+                for i, state in enumerate(["failed", "queued", "rendering", "ready"]):
+                    conn.execute(
+                        "INSERT INTO image_jobs(turn_id,state,png) VALUES(?,?,?)",
+                        (str(i), state, fixture_png() if state == "ready" else None),
                     )
             snapshot = {
                 "hosts": ["desktop"],

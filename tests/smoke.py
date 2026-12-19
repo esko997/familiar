@@ -1,5 +1,6 @@
 """Offline integration test. Only uses the loopback interface and a temporary DB."""
 
+import base64
 import contextlib
 import http.server
 import io
@@ -9,17 +10,21 @@ import secrets
 import select
 import shutil
 import socket
+import sqlite3
 import ssl
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import wave
 from pathlib import Path
 from typing import ClassVar
+
+from picture_fixture import fixture_png
 
 BIN = Path(sys.argv[1] if len(sys.argv) > 1 else "target/debug/familiar").resolve()
 ENV = {k: v for k, v in os.environ.items() if not k.startswith("FAMILIAR_")}
@@ -58,6 +63,8 @@ def request(path, data=None, *, code=200, token=True, method=None):
 
 
 class Stub(http.server.BaseHTTPRequestHandler):
+    draws: ClassVar[list] = []
+    draw_gate = threading.Event()
     calls: ClassVar[list] = []
     voices: ClassVar[list] = []
     started = threading.Event()
@@ -113,7 +120,18 @@ class Stub(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         assert "Authorization" not in self.headers
         data = self.rfile.read(int(self.headers["Content-Length"]))
-        if self.path == "/v1/audio/speech":
+        if self.path == "/sdapi/v1/txt2img":
+            job = json.loads(data)
+            assert (
+                job["width"] == job["height"] == 512
+                and job["steps"] == 8
+                and not job["save_images"]
+            )
+            self.draws.append(job["prompt"])
+            assert self.draw_gate.wait(10)
+            png = fixture_png() if job["prompt"] != "malformed" else b"bad"
+            body = json.dumps({"images": [base64.b64encode(png).decode()]}).encode()
+        elif self.path == "/v1/audio/speech":
             self.voices.append(json.loads(data)["voice"])
             line = json.loads(data)["input"]
             self.lines.append(line)
@@ -242,7 +260,7 @@ def daemon(base, folder):
             proc.wait(timeout=6)
 
 
-def mcp_check(first):
+def mcp_check(first, expected_png=None):
     with subprocess.Popen(
         [BIN, "mcp"], env=ENV, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE
     ) as proc:
@@ -274,6 +292,9 @@ def mcp_check(first):
             names = {x["name"] for x in rpc("tools/list", {}, 2)["tools"]}
             assert names == {
                 "familiar_ask",
+                "familiar_draw",
+                "familiar_image",
+                "familiar_images",
                 "familiar_agents",
                 "familiar_status",
                 "familiar_dashboard",
@@ -290,6 +311,22 @@ def mcp_check(first):
                     out["content"][0]["text"]
                 )
 
+            if expected_png:
+                replay = tool("draw", prompt="sunset", request_id="sunset")
+                assert first == replay
+                assert len(tool("images")["images"]) == 2
+                reply = rpc(
+                    "tools/call",
+                    {
+                        "name": "familiar_image",
+                        "arguments": {"image_id": first["image_id"]},
+                    },
+                    4,
+                )
+                block = reply["content"][0]
+                assert block["type"] == "image" and block["mimeType"] == "image/png"
+                assert base64.b64decode(block["data"]) == expected_png
+                return
             assert not tool("agents")["fresh"]
             assert tool("status")["name"] == "Familiar"
             assert len(tool("conversations")["conversations"]) == 1
@@ -705,6 +742,128 @@ while size := sys.stdin.buffer.read(4):
     print("PASS live captions, auth, GPU fallback, zero side effects and fast speech")
 
 
+def check_images(folder, base):
+    device, viewer, other = (secrets.token_hex(32) for _ in range(3))
+    file = folder / "draw.json"
+    file.write_text(
+        json.dumps(
+            [
+                {
+                    "token": device,
+                    "identity": {"id": "artist", "scopes": ["chat", "images"]},
+                },
+                {
+                    "token": viewer,
+                    "identity": {
+                        "id": "gallery",
+                        "scopes": ["dashboard"],
+                        "images_for": ["artist"],
+                    },
+                },
+                {"token": other, "identity": {"id": "visitor", "scopes": ["chat"]}},
+            ]
+        )
+    )
+    ENV["FAMILIAR_DEVICES_FILE"] = str(file)
+    ENV["FAMILIAR_IMAGE_URL"] = base.removesuffix("/v1") + "/sdapi/v1/txt2img"
+    images = "/v1/images"
+    calls = len(Stub.calls)
+    Stub.draws.clear()
+    Stub.draw_gate.clear()
+    with daemon(base, folder):
+        assert request("/v1/status", token=device)["image_generation"]
+        assert not request("/v1/status", token=other)["image_generation"]
+        request(images, token=False, code=401)
+        request(images, token=device, code=403)
+        request(images, {"prompt": "cat"}, token=viewer, code=403)
+        request(images, {"prompt": "<invalid>"}, code=400)
+        request(images, {"prompt": "fox", "steps": 128}, code=422)
+        ask = {"text": "Please draw me a picture of a tiny fox", "request_id": "fox"}
+        request("/v1/turns", ask, token=other, code=403)
+        first = request("/v1/turns", ask, token=device)
+        assert first == request("/v1/turns", ask, token=device)
+        image = images + "/" + first["image_id"]
+        assert "fox" not in str(request(images, token=viewer))
+        request(image, code=404)
+        request(image + "/png", token=viewer, code=202)
+        request(images + "/latest/preview", token=device, code=202)
+        request(
+            "/v1/dashboard/conversations/artist/" + first["conversation_id"],
+            token=viewer,
+            code=403,
+        )
+        second = json.loads(cli("draw", "sunset", "--request-id", "sunset"))
+        assert (
+            request(images, {"prompt": "sunset", "request_id": "sunset"}, code=202)
+            == second
+        )
+        bad = request(images, {"prompt": "malformed"}, code=202)
+        request(images, {"prompt": "too many"}, code=429)
+        assert len(json.loads(cli("images"))["images"]) == 2
+        Stub.draw_gate.set()
+        for _ in range(100):
+            if request(images + "/" + bad["image_id"])["state"] == "failed":
+                break
+            time.sleep(0.03)
+        request(images + "/" + bad["image_id"] + "/png", code=502)
+        assert Stub.draws == ["a tiny fox", "sunset", "malformed"]
+        assert len(Stub.calls) == calls
+        assert request(image, token=viewer)["state"] == "ready"
+        assert len(request(images, token=viewer)["images"]) == 1
+        assert not request("/v1/dashboard", token=viewer)["history_for"]
+        png = request(image + "/png", token=viewer)
+        assert png.startswith(b"\x89PNG") and b"sensitive" not in png
+        preview = request(images + "/latest/preview", token=device)
+        assert len(preview) == 115200 and preview[:2] == b"\xf8\x00"
+        dest = folder / "sunset.png"
+        cli("image", second["image_id"], "-o", dest)
+        assert dest.read_bytes() == png
+        mcp_check(second, png)
+        assert len(Stub.draws) == 3
+        request(images + "/" + second["image_id"] + "/png", token=viewer, code=404)
+        request(image + "/preview", token=other, code=403)
+        request(images + "/latest/preview", token=viewer, code=404)
+        assert request(images + "/" + second["image_id"])["state"] == "ready"
+    # Simulate a shutdown with unfinished work and fill the owner's quota.
+    with sqlite3.connect(folder / "history.db") as conn:
+        for i in range(25):
+            key = "old-" + str(i)
+            conn.execute(
+                "INSERT INTO turns(thread,id,prompt,answer,starts_thread,owner) VALUES(?,?,'Draw a fish','queued',1,'owner')",
+                (key, key),
+            )
+            if i < 23:
+                conn.execute(
+                    "INSERT INTO image_jobs(turn_id,state,png) VALUES(?,'ready',?)",
+                    (key, png),
+                )
+            else:
+                conn.execute(
+                    "INSERT INTO image_jobs(turn_id,state) VALUES(?,?)",
+                    (key, "queued" if i == 23 else "rendering"),
+                )
+    with daemon(base, folder):
+        for old in ("old-23", "old-24"):
+            assert request(images + "/" + old)["state"] == "failed"
+        latest = request(images, {"prompt": "a star"}, code=202)
+        for _ in range(100):
+            if request(images + "/" + latest["image_id"])["state"] == "ready":
+                break
+            time.sleep(0.03)
+        request(images + "/" + second["image_id"] + "/png", code=404)
+        assert sum(j["state"] == "ready" for j in request(images)["images"]) == 24
+        assert request(image + "/png", token=viewer) == png
+        assert (
+            request(images, {"prompt": "sunset", "request_id": "sunset"}, code=202)
+            == second
+        )
+        assert Stub.draws == ["a tiny fox", "sunset", "malformed", "a star"]
+    del ENV["FAMILIAR_IMAGE_URL"], ENV["FAMILIAR_DEVICES_FILE"]
+    print(
+        "PASS image queue, replay, validation, gallery permissions, device preview and metadata removal"
+    )
+
+
 def check_devices(folder, base, cid):
     file = folder / "devices.json"
     clients = {
@@ -1032,6 +1191,7 @@ def check(folder, base, *, tls):
     check_listen(base, folder)
     del ENV["FAMILIAR_MODEL"]
     check_devices(folder, base, cid)
+    check_images(folder, base)
     print(
         f"PASS ({'HTTPS' if tls else 'HTTP'}): auth, limits, retries, failure isolation, MCP/CLI/REST continuity, WAV, cold restore"
     )

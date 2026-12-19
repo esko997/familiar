@@ -57,6 +57,27 @@ impl Client {
             .json()
             .await?)
     }
+    pub async fn draw(&self, prompt: &str, request_id: Option<String>) -> Result<Value> {
+        let req = self
+            .http
+            .post(format!("{}/v1/images", self.base))
+            .json(&json!({"prompt":prompt,"request_id":request_id}));
+        Ok(self.send(req).await?.json().await?)
+    }
+    pub async fn png(&self, id: uuid::Uuid) -> Result<Vec<u8>> {
+        let response = self
+            .send(self.http.get(format!("{}/v1/images/{id}/png", self.base)))
+            .await?;
+        ensure!(
+            response.status() == reqwest::StatusCode::OK,
+            "image is not ready"
+        );
+        let bytes = crate::upstream::bounded(Ok(response), 2 * 1024 * 1024)
+            .await
+            .map_err(|_| anyhow::anyhow!("cannot read image"))?;
+        ensure!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "invalid image");
+        Ok(bytes)
+    }
     pub async fn transcribe(&self, wav: PathBuf) -> Result<Value> {
         let mut audio = Vec::new();
         std::fs::File::open(wav)?

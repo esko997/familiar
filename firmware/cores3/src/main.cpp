@@ -7,7 +7,7 @@ namespace {
 Companion face;
 Idle idle;
 Battery battery;
-bool panelOff = false, envelopeDrawn = false;
+bool panelOff = false, envelopeDrawn = false, pictureDrawn = false;
 uint32_t lastPoll = 0;
 uint32_t lastMotion = 0, lastBattery = 0, releaseAt = 0;
 bool timing = false, prequeued = false;
@@ -86,6 +86,10 @@ void submit(Job job, size_t bytes = 0, bool fastTest = false) {
   busy = true;
   if (job != Job::Voice)
     timing = false;
+  if (job == Job::Picture) {
+    show(Mode::Thinking, "Opening picture...");
+    return;
+  }
   show(job == Job::Check ? Mode::Linking : Mode::Transcribing,
        job == Job::Check  ? "Checking Familiar"
        : job == Job::Demo ? "Voice self-test"
@@ -356,6 +360,8 @@ void handleUpdates() {
         continue;
       }
     }
+    if (update.mode == Mode::Picture)
+      face.picture(reinterpret_cast<const uint16_t *>(sound));
     show(update.mode, update.message);
   }
 }
@@ -514,6 +520,11 @@ bool canStop() {
                              mode == Mode::Thinking || mode == Mode::Answer)));
 }
 void tap() {
+  if (mode == Mode::Picture) {
+    wake(millis());
+    show(Mode::Ready, "Hold to talk");
+    return;
+  }
   if (canStop()) {
     stopLatch.stop(busy, millis());
     taps.clear();
@@ -540,6 +551,15 @@ bool showEnvelope(uint32_t now) {
   return !panelOff && !pendingPress && ready() && !busy && !menu && verified &&
          WiFi.isConnected() && agentsRead.load() && at && now - at < 24000;
 }
+bool showPictureButton() {
+  return !panelOff && !pendingPress && ready() && !busy && !menu && verified &&
+         WiFi.isConnected() && imagesEnabled.load();
+}
+void openPicture() {
+  taps.clear();
+  pictureDrawn = false;
+  submit(Job::Picture);
+}
 void briefing() {
   taps.clear();
   pendingPress = false;
@@ -555,6 +575,11 @@ void touch() {
   if (!pendingPress && detail.wasPressed()) {
     if (stopLatch.swallow(millis()))
       return;
+    if (pictureDrawn && showPictureButton() && detail.x < 60 &&
+        detail.y >= 30 && detail.y < 85) {
+      openPicture();
+      return;
+    }
     if (envelopeDrawn && showEnvelope(millis()) && detail.x >= 230 &&
         detail.x < 291 && detail.y < 45) {
       briefing();
@@ -598,8 +623,8 @@ void touch() {
 }
 
 void connection() {
-  if (pendingPress || menu || !configured || busy || mode == Mode::Speaking ||
-      mode == Mode::Listening)
+  if (mode == Mode::Picture || pendingPress || menu || !configured || busy ||
+      mode == Mode::Speaking || mode == Mode::Listening)
     return;
   if (mode == Mode::Error && taps.pending()) {
     // Leave the double-tap window open before starting a retry.
@@ -634,7 +659,7 @@ void command() {
         "current=%u level=%u preview=%d "
         "ota=%d page=%u slot=%s pending=%d imu=%d screen=%d battery=%d "
         "usb=%d fast=%d final_ms=%u first_ms=%u power_save=%d device=%d "
-        "agents=%d envelope=%d voice=%s\n",
+        "agents=%d envelope=%d images=%d voice=%s\n",
         FAMILIAR_VERSION, int(M5.getBoard()), label(mode),
         int(WiFi.isConnected()), verified, int(M5.Mic.isEnabled()),
         int(M5.Speaker.isEnabled()), int(M5.Touch.isEnabled()),
@@ -647,6 +672,7 @@ void command() {
         battery.usb, chosen.quick, unsigned(capture.finalMs.load()),
         unsigned(capture.firstMs.load()), int(WiFi.getSleep()),
         scopedDevice.load(), agentsRead.load(), showEnvelope(millis()),
+        imagesEnabled.load(),
         resolveProfile(menu ? draft : chosen, fastVoices.load()).id);
     return;
   }
@@ -713,6 +739,11 @@ void command() {
   }
   if (!strcmp(usb, "demo") && ready() && verified) {
     submit(Job::Demo);
+    Serial.println("OK");
+    return;
+  }
+  if (!strcmp(usb, "picture") && showPictureButton()) {
+    openPicture();
     Serial.println("OK");
     return;
   }
@@ -819,6 +850,13 @@ void loop() {
   connection();
   serialInput();
   uint32_t now = millis();
+  if (mode == Mode::Picture) {
+    if (now - entered < 60000) {
+      delay(8);
+      return;
+    }
+    tap();
+  }
   if (menu) {
     idle.activity(now);
     if (previewPlaying && now - previewStart > 70 && !M5.Speaker.isPlaying())
@@ -853,7 +891,7 @@ void loop() {
   if (stage == Idle::Stage::Off && !panelOff) {
     M5.Display.sleep();
     panelOff = true;
-    envelopeDrawn = false;
+    envelopeDrawn = pictureDrawn = false;
     lastPoll = 0;
     attentionAt.store(0);
     Serial.println("PANEL OFF");
@@ -875,9 +913,10 @@ void loop() {
   if (now - lastFrame >= (mode == Mode::Doze ? 110 : 60)) {
     lastFrame = now;
     envelopeDrawn = showEnvelope(now);
+    pictureDrawn = showPictureButton();
     face.render(mode, now - entered, message, meter,
                 verified && WiFi.isConnected(), chosen.index, canStop(),
-                battery, envelopeDrawn, buffering);
+                battery, envelopeDrawn, buffering, pictureDrawn);
     // Reaching the loop with a provisioned board and a drawn frame is a
     // local health check. A Wi-Fi or service outage must not cause rollback.
     if (ota::pending())

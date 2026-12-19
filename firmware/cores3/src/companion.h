@@ -16,7 +16,8 @@ enum class Mode {
   Answer,
   Speaking,
   Happy,
-  Error
+  Error,
+  Picture
 };
 const char *label(Mode state);
 class Companion {
@@ -42,7 +43,8 @@ public:
   }
   void render(Mode mode, uint32_t age, const String &message, float level,
               bool online, uint8_t index, bool canStop, const Battery &battery,
-              bool envelope, bool buffering);
+              bool envelope, bool buffering, bool pictures);
+  void picture(const uint16_t *pixels);
   void picker(uint8_t index, uint8_t volume, const char *name,
               const char *voice, const char *notice, bool quick,
               bool available);
