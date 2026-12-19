@@ -66,6 +66,8 @@ enum Action {
     History { id: String },
     /// Show the server's configured capabilities.
     Status,
+    /// Read service activity and timing data with a dashboard token.
+    Dashboard,
     /// Read the current agent status and input requests.
     Agents,
     /// Transcribe a WAV file via the configured recognizer.
@@ -231,6 +233,7 @@ async fn main() -> Result<()> {
         List => client.get("/v1/conversations").await?,
         History { id } => client.history(&id).await?,
         Agents => client.get("/v1/agents").await?,
+        Dashboard => client.get("/v1/dashboard").await?,
         Status => client.get("/v1/status").await?,
         Transcribe { wav } => client.transcribe(wav).await?,
         Speak {

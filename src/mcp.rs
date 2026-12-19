@@ -42,6 +42,12 @@ fn output<T>(r: anyhow::Result<T>) -> Result<Json<T>, String> {
 #[tool_router(router = tool_router)]
 impl Familiar {
     #[tool(
+        description = "Read service configuration, recent request timings and agent status using a dedicated dashboard token. No conversation content."
+    )]
+    async fn familiar_dashboard(&self) -> Result<Json<Value>, String> {
+        output(self.api.get("/v1/dashboard").await)
+    }
+    #[tool(
         description = "Get Familiar's configured model and capabilities. This does not start inference."
     )]
     async fn familiar_status(&self) -> Result<Json<Value>, String> {

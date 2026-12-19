@@ -75,6 +75,53 @@ Keep Familiar private and use HTTPS across the network. Protect each bearer toke
 to anyone able to observe the connection. Prompts and answers persist in SQLite.
 The daemon processes audio in memory. Providers may have their own logging policies.
 
+## Web dashboard
+
+Open the server's HTTPS root in a browser and sign in with a dedicated
+read-only dashboard token. No extra port, frontend build or external
+assets are required. Verify the certificate before entering a token.
+Local development on loopback can use HTTP. Never put a token in a URL.
+The page keeps it in memory and clears the view on sign-out or reload.
+Only the static sign-in shell and its assets are public.
+
+Create the token with `familiar init --token-file dashboard.token`.
+Add an entry to the [private registry](#device-access) and restart
+Familiar. The token below is a placeholder. Substitute the file contents
+privately, keeping the registry outside source control.
+
+```json
+{
+  "token": "<private dashboard token>",
+  "identity": {"id": "desk", "scopes": ["dashboard"], "history_for": []}
+}
+```
+
+* **Overview** shows database readiness, configured providers, request
+  timestamps for chat clients, and recent voice latency. A client's last
+  request can be a background check. A sleeping device may be silent.
+  Loading the page never runs inference or probes upstream services.
+* **Activity** keeps the last 100 text, speech and completed recording
+  requests in RAM. Each entry includes the client ID, operation, outcome
+  and server timings. No prompts, replies, audio, tokens or raw logs are
+  captured here. Restarting the server clears this list. Voice timings
+  start after capture and exclude device playback. Synthesis spans all
+  clips and can overlap with generation.
+* **Agents** shows the current read-only Side2 snapshot. Filters include
+  host, project, task and requests for input. Stale snapshots expire.
+* **Conversations** is opt-in. Set `history_for` to the specific chat
+  identities whose saved exchanges this credential may read, for example
+  `["owner","cores3"]` if both are desired. This includes Side2 answers
+  and search sources. The default empty list hides this view. Granting
+  access does not change the original clients' permissions.
+
+The active page refreshes every ten seconds. `GET /v1/dashboard` returns
+the overview, Side2 feed and activity. Run `familiar dashboard` with the
+dashboard token for the same JSON. `GET /v1/dashboard/conversations`
+lists the latest 50 permitted threads with last-question previews.
+`GET /v1/dashboard/conversations/{owner}/{id}` returns up to 50 turns.
+A dashboard credential cannot send messages, synthesize speech, publish
+status or retrieve firmware. Use a separate token for other clients.
+
 ## Connect an MCP client
 
 Configure a stdio server with the binary's absolute path and the argument
@@ -94,6 +141,7 @@ daemon or open another port.
 | Tool | Arguments | Effect |
 | --- | --- | --- |
 | `familiar_status` | none | Reports the version, model, timezone and configured search and audio providers |
+| `familiar_dashboard` | none | Reads dashboard status and timing data with a dashboard token |
 | `familiar_agents` | none | Reads current agent states, attention flags and a short briefing |
 | `familiar_conversations` | none | Lists up to 50 recent threads with counts and Unix timestamps |
 | `familiar_history` | `conversation_id` | Reads the last 50 exchanges in chronological order |
@@ -119,6 +167,10 @@ cargo test --locked -j 4 -- --test-threads=1
 cargo build --locked --release -j 4
 python3 tests/smoke.py target/release/familiar
 ```
+
+For optional browser checks, install Playwright for Python and Chromium,
+then run `python3 tests/dashboard.py target/release/familiar`. Set `CHROME`
+to an executable path to use a system browser. Only synthetic data is used.
 
 The smoke test runs over loopback HTTP and HTTPS with a temporary token,
 disposable certificate and local provider fixture. It checks certificate and
@@ -188,6 +240,7 @@ for a different device would give it that identity's context.
 | `search` | Web lookup during chat, requires `chat` |
 | `history` | List and read this identity's stored conversations |
 | `agents` | Read the shared status view and ask about it in chat |
+| `dashboard` | Read-only service diagnostics, agent feed and explicitly granted histories. Use alone |
 | `publish` | Replace the status snapshot only, incompatible with every other scope |
 
 Each identity has its own conversation IDs and retry keys. The speaker

@@ -1,3 +1,4 @@
+mod dashboard;
 mod dialog;
 use crate::{AUDIO_LIMIT, Ask, Serve, Turn, http, spoken, store, upstream::Providers};
 use crate::{
@@ -73,6 +74,8 @@ impl IntoResponse for Failure {
 }
 
 struct App {
+    access: Access,
+    activity: dashboard::Activity,
     agents: Feed,
     db: sqlx::SqlitePool,
     upstream: Providers,
@@ -85,7 +88,7 @@ struct App {
 type Shared = Arc<App>;
 
 async fn auth(
-    State(access): State<Arc<Access>>,
+    State(app): State<Shared>,
     path: MatchedPath,
     mut request: Request,
     next: Next,
@@ -96,7 +99,7 @@ async fn auth(
         .and_then(|s| s.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))
         .unwrap_or("");
-    let Some(client) = access.identify(supplied) else {
+    let Some(client) = app.access.identify(supplied) else {
         return (
             StatusCode::UNAUTHORIZED,
             [(header::WWW_AUTHENTICATE, "Bearer")],
@@ -106,9 +109,12 @@ async fn auth(
     };
     use Scope::*;
     let allowed = match path.as_str() {
+        "/v1/dashboard"
+        | "/v1/dashboard/conversations"
+        | "/v1/dashboard/conversations/{owner}/{id}" => client.can(Dashboard),
         "/v1/agents" if request.method() == Method::PUT => client.can(Publish),
         "/v1/agents" | "/v1/agents/attention" | "/v1/agents/briefing" => client.can(Agents),
-        "/v1/status" => !client.can(Publish),
+        "/v1/status" => !client.can(Publish) && !client.can(Dashboard),
         "/v1/conversations" | "/v1/conversations/{id}" => client.can(History),
         "/v1/turns"
         | "/v1/turns/spoken"
@@ -123,8 +129,17 @@ async fn auth(
     if !allowed {
         return Failure::Forbidden.into_response();
     }
+    let event = app.activity.request(&client, path.as_str());
     request.extensions_mut().insert(client);
     let mut r = next.run(request).await;
+    if let Some(mut event) = event {
+        event.outcome = if r.status().is_success() {
+            "ok"
+        } else {
+            "failed"
+        };
+        event.http_status = Some(r.status().as_u16());
+    }
     r.headers_mut().insert(
         header::CACHE_CONTROL,
         header::HeaderValue::from_static("no-store"),
@@ -421,10 +436,16 @@ fn socket_route(
             else {
                 return;
             };
+            // Measure from the completed hold. Time spent speaking is excluded.
+            let mut event = app
+                .activity
+                .start(&client, if interactive { "voice" } else { "listen" });
             let Ok(_permit) = app.speech.try_acquire() else {
+                event.outcome = "busy";
                 return;
             };
             let result = app.upstream.transcribe(wav).await;
+            event.transcription_ms = Some(event.elapsed());
             drop(_permit);
             drop(_capture);
             if let Ok(result) = result
@@ -440,8 +461,12 @@ fn socket_route(
                     return;
                 }
                 if interactive {
-                    dialog::run(socket, app, client, text.to_owned()).await;
+                    dialog::run(socket, &app, client, text.to_owned(), &mut event).await;
+                } else {
+                    event.outcome = "ok";
                 }
+            } else {
+                event.outcome = "failed";
             }
         }))
 }
@@ -490,6 +515,8 @@ pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
         (None, None, None)
     };
     let app = Arc::new(App {
+        access,
+        activity: dashboard::Activity::new(),
         agents: Feed::default(),
         captions,
         capture: Semaphore::new(1),
@@ -514,6 +541,12 @@ pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
         .route("/v1/conversations", get(list))
         .route("/v1/conversations/{id}", get(history))
         .route("/v1/status", get(status))
+        .route("/v1/dashboard", get(dashboard::overview))
+        .route("/v1/dashboard/conversations", get(dashboard::threads))
+        .route(
+            "/v1/dashboard/conversations/{owner}/{id}",
+            get(dashboard::history),
+        )
         .route(
             "/v1/agents",
             get(agents)
@@ -530,7 +563,8 @@ pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
             "/v1/audio/transcriptions",
             post(transcribe).layer(DefaultBodyLimit::max(AUDIO_LIMIT)),
         )
-        .route_layer(middleware::from_fn_with_state(Arc::new(access), auth))
+        .route_layer(middleware::from_fn_with_state(app.clone(), auth))
+        .merge(dashboard::assets())
         .route("/health", get(|| async { "ok" }))
         .route("/ready", get(ready))
         .with_state(app);

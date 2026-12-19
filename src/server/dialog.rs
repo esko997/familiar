@@ -1,6 +1,6 @@
 //! One authenticated socket per hold. Only a command following the final
 //! transcript starts a turn. Dropping the socket cancels outstanding work.
-use super::{App, Failure, Identity, Result, Shared, turn};
+use super::{App, Failure, Identity, Result, dashboard::Event, turn};
 use crate::{Ask, spoken};
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt, stream::SplitSink};
@@ -19,7 +19,13 @@ struct Speak {
     request_id: Option<String>,
 }
 
-pub(super) async fn run(socket: WebSocket, app: Shared, client: Identity, text: String) {
+pub(super) async fn run(
+    socket: WebSocket,
+    app: &App,
+    client: Identity,
+    text: String,
+    event: &mut Event,
+) {
     let (mut out, mut input) = socket.split();
     let Ok(Some(Ok(Message::Text(cmd)))) = timeout(Duration::from_secs(5), input.next()).await
     else {
@@ -36,7 +42,14 @@ pub(super) async fn run(socket: WebSocket, app: Shared, client: Identity, text: 
     let result = tokio::select! {
         biased;
         _ = disconnected => return,
-        value = timeout(Duration::from_secs(90), reply(&app,&client, &mut out, cmd, text)) => value,
+        value = timeout(Duration::from_secs(90), reply(app,&client, &mut out, cmd, text, event)) => value,
+    };
+    event.outcome = match &result {
+        Ok(Ok(())) if event.degraded => "degraded",
+        Ok(Ok(())) => "ok",
+        Ok(Err(Failure::Busy)) => "busy",
+        Err(_) | Ok(Err(Failure::Timeout)) => "timeout",
+        _ => "failed",
     };
     if !matches!(result, Ok(Ok(()))) {
         let _ = send(&mut out, Message::Text("E".into())).await;
@@ -91,6 +104,7 @@ fn pcm(wav: &[u8]) -> Option<(u32, &[u8])> {
 }
 
 struct Playback<'a> {
+    event: &'a mut Event,
     app: &'a App,
     voice: &'a str,
     out: &'a mut Sender,
@@ -100,7 +114,11 @@ struct Playback<'a> {
 impl Playback<'_> {
     // Provider errors degrade to captions. A broken socket aborts the turn.
     async fn line(&mut self, text: &str) -> Result<bool> {
-        let Ok(wav) = self.app.upstream.synthesize(text, Some(self.voice)).await else {
+        let start = std::time::Instant::now();
+        let result = self.app.upstream.synthesize(text, Some(self.voice)).await;
+        self.event.synthesis_ms =
+            Some(self.event.synthesis_ms.unwrap_or(0) + start.elapsed().as_millis() as u64);
+        let Ok(wav) = result else {
             return Ok(false);
         };
         let Some((rate, samples)) = pcm(&wav) else {
@@ -114,6 +132,9 @@ impl Playback<'_> {
         send(self.out, Message::Text(format!("L{meta}").into())).await?;
         for chunk in samples.chunks(8192) {
             send(self.out, Message::Binary(chunk.to_vec().into())).await?;
+            if self.event.first_audio_ms.is_none() {
+                self.event.first_audio_ms = Some(self.event.elapsed());
+            }
         }
         Ok(true)
     }
@@ -125,8 +146,10 @@ async fn reply(
     out: &mut Sender,
     cmd: Speak,
     text: String,
+    event: &mut Event,
 ) -> Result<()> {
     super::check_voice(app, &cmd.voice)?;
+    event.voice = Some(cmd.voice.clone());
     let _permit = app.speech.try_acquire().map_err(|_| Failure::Busy)?;
     let ask = Ask {
         text,
@@ -135,6 +158,7 @@ async fn reply(
     };
     let (tx, rx) = oneshot::channel::<String>();
     let mut playback = Playback {
+        event,
         app,
         voice: &cmd.voice,
         out,
@@ -158,12 +182,16 @@ async fn reply(
             .strip_prefix(&line)
             .ok_or(Failure::Upstream)?
             .trim_start(),
-        Some((_, false)) => "",
+        Some((_, false)) => {
+            playback.event.degraded = true;
+            ""
+        }
         None => &text,
     };
     while !rest.is_empty() {
         let cut = spoken::split(rest);
         if !playback.line(&rest[..cut]).await? {
+            playback.event.degraded = true;
             break;
         }
         rest = rest[cut..].trim_start();

@@ -13,12 +13,15 @@ pub enum Scope {
     History,
     Agents,
     Publish,
+    Dashboard,
 }
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Identity {
     pub id: String,
     scopes: HashSet<Scope>,
+    #[serde(default)]
+    pub history_for: Vec<String>,
 }
 impl Identity {
     pub fn can(&self, scope: Scope) -> bool {
@@ -41,6 +44,7 @@ impl Access {
             identity: Identity {
                 id: "owner".into(),
                 scopes: [Chat, Search, History, Agents].into(),
+                history_for: vec![],
             },
         }];
         if let Some(file) = file {
@@ -58,7 +62,9 @@ impl Access {
                         && (32..=256).contains(&entry.token.len())
                         && entry.token.bytes().all(|b| b.is_ascii_graphic())
                         && !client.scopes.is_empty()
-                        && (!client.can(Publish) || client.scopes.len() == 1)
+                        && (!(client.can(Publish) || client.can(Dashboard))
+                            || client.scopes.len() == 1)
+                        && (client.history_for.is_empty() || client.can(Dashboard))
                         && (!client.can(Search) || client.can(Chat))
                         && entries
                             .iter()
@@ -67,6 +73,20 @@ impl Access {
                 );
                 entries.push(entry);
             }
+        }
+        for entry in &entries {
+            let owners = &entry.identity.history_for;
+            ensure!(
+                owners.len() <= 32
+                    && owners
+                        .iter()
+                        .enumerate()
+                        .all(|(i, id)| !owners[..i].contains(id)
+                            && entries
+                                .iter()
+                                .any(|e| e.identity.id == *id && e.identity.can(Scope::Chat))),
+                "invalid dashboard history grant"
+            );
         }
         Ok(Self(entries))
     }

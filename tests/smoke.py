@@ -5,6 +5,7 @@ import http.server
 import io
 import json
 import os
+import secrets
 import select
 import shutil
 import socket
@@ -275,6 +276,7 @@ def mcp_check(first):
                 "familiar_ask",
                 "familiar_agents",
                 "familiar_status",
+                "familiar_dashboard",
                 "familiar_conversations",
                 "familiar_history",
             }, names
@@ -532,6 +534,14 @@ while size := sys.stdin.buffer.read(4):
 """)
     helper.chmod(0o700)
     ENV["FAMILIAR_SPEECH_DIR"] = str(speech)
+    dashboard = secrets.token_hex(32)
+    config = folder / "dashboard.json"
+    config.write_text(
+        json.dumps(
+            [{"token": dashboard, "identity": {"id": "view", "scopes": ["dashboard"]}}]
+        )
+    )
+    ENV["FAMILIAR_DEVICES_FILE"] = str(config)
     (speech / "piper_joe").mkdir()
     with daemon(base, folder):
         voices = request("/v1/status")["voice_choices"]
@@ -674,25 +684,36 @@ while size := sys.stdin.buffer.read(4):
             Stub.allow_tail.set()
             assert read() == "E"
         Stub.truncate_tail = False
+        events = request("/v1/dashboard", token=dashboard)["events"]
+        voice = next(e for e in events if e["voice"] == "piper_joe")
+        assert voice["outcome"] == "ok" and voice["kind"] == "voice"
+        assert (
+            0
+            <= voice["transcription_ms"]
+            <= voice["first_audio_ms"]
+            <= voice["duration_ms"]
+        )
+        assert voice["synthesis_ms"] >= 0
+        assert "mock voice" not in str(events) and "dialog-fixture" not in str(events)
         assert (
             request("/v1/conversations/" + answer["conversation_id"])["turns"] == turns
         )
         print(
             "PASS dialog early PCM, commit, replay, tail, voice validation and interrupted generation"
         )
-    del ENV["FAMILIAR_SPEECH_DIR"]
+    del ENV["FAMILIAR_SPEECH_DIR"], ENV["FAMILIAR_DEVICES_FILE"]
     print("PASS live captions, auth, GPU fallback, zero side effects and fast speech")
 
 
 def check_devices(folder, base, cid):
-    import secrets
-
     file = folder / "devices.json"
     clients = {
         "speaker": ["chat", "history", "agents"],
         "other": ["chat", "history"],
         "viewer": ["agents"],
         "publisher": ["publish"],
+        "desk": ["dashboard"],
+        "operations": ["dashboard"],
     }
     tokens = {key: secrets.token_hex(32) for key in clients}
 
@@ -700,7 +721,14 @@ def check_devices(folder, base, cid):
         file.write_text(
             json.dumps(
                 [
-                    {"identity": {"id": key, "scopes": scopes}, "token": tokens[key]}
+                    {
+                        "identity": {
+                            "id": key,
+                            "scopes": scopes,
+                            "history_for": ["speaker"] if key == "desk" else [],
+                        },
+                        "token": tokens[key],
+                    }
                     for key, scopes in clients.items()
                 ]
             )
@@ -779,6 +807,43 @@ def check_devices(folder, base, cid):
         for token in (True, other):
             request(path, token=token, code=404)
         assert "Orchid" in str(request(path, token=speaker))
+        # Dashboard credentials are independently scoped and read-only.
+        dashboard = "/v1/dashboard"
+        summaries = dashboard + "/conversations"
+        desk = tokens["desk"]
+        for tok in [True, viewer, speaker, other, publisher]:
+            request(dashboard, token=tok, code=403)
+            request(summaries, token=tok, code=403)
+            request(summaries + "/speaker/" + thread, token=tok, code=403)
+        for target in [path, "/v1/status", "/v1/firmware/cores3", "/v1/audio/dialog"]:
+            request(target, token=desk, code=403)
+        request("/v1/turns", question, token=desk, code=403)
+        request("/v1/audio/speech", {"text": "hi"}, token=desk, code=403)
+        request(agents, sample, token=desk, method="PUT", code=403)
+        request(summaries, token=tokens["operations"], code=403)
+        request(summaries + "/owner/" + cid, token=desk, code=403)
+        request(summaries + "/speaker/" + cid, token=desk, code=404)
+        info = request(dashboard, token=desk)
+        assert info["database_ready"] and info["agents"]["fresh"]
+        assert info["history_for"] == ["speaker"] and "speaker" in info["clients"]
+        assert question["text"] not in str(info) and desk not in str(info)
+        assert (
+            info["events"][0]["kind"] == "chat"
+            and info["events"][0]["http_status"] == 200
+        )
+        assert request(summaries, token=desk)["conversations"] == [
+            {
+                "owner": "speaker",
+                "conversation_id": thread,
+                "turns": 1,
+                "preview": question["text"],
+                "updated_at": request(path, token=speaker)["turns"][0]["created_at"],
+            }
+        ]
+        assert "Orchid" in str(request(summaries + "/speaker/" + thread, token=desk))
+        print(
+            "PASS read-only dashboard, isolated history grants and content-free activity"
+        )
         spoken = request(
             "/v1/turns/spoken?voice=af_heart",
             {"text": "How is the Orchid agent doing?"},
@@ -880,6 +945,10 @@ def check(folder, base, *, tls):
     with daemon(base, folder):
         if tls:
             check_tls()
+        for asset in ["/", "/dashboard.css", "/dashboard.js", "/orbit.svg", "/sky.svg"]:
+            assert request(asset, token=False)
+        request("/v1/dashboard", token=False, code=401)
+        request("/v1/dashboard/conversations", token=False, code=401)
         request("/health", token=False)
         request("/ready", token=False)
         request("/v1/status", token=False, code=401)

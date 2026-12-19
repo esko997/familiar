@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Familiar</title>
+    <link rel="icon" href="/orbit.svg" />
+    <link rel="stylesheet" href="/dashboard.css" />
+    <script src="/dashboard.js" defer></script>
+  </head>
+  <body>
+    <main id="gate">
+      <section class="login panel">
+        <div class="landscape"><img src="/orbit.svg" alt="" class="orbit" /></div>
+        <form id="login" autocomplete="off" method="post">
+          <h1>Familiar</h1>
+          <p>Sign in to your private dashboard.</p>
+          <label for="token">Dashboard token</label>
+          <div class="field">
+            <input
+              type="password"
+              id="token"
+              placeholder="Paste your read-only token"
+              autocapitalize="off"
+              spellcheck="false"
+              autocomplete="off"
+              required
+              maxlength="256"
+            /><button type="button" id="reveal" data-icon="eye" aria-label="Show token"></button>
+          </div>
+          <div id="error" role="alert" hidden></div>
+          <button class="primary" id="enter">Sign in <span data-icon="arrow"></span></button>
+          <small
+            ><span data-icon="lock"></span> Reloading or closing this page signs you out.</small
+          >
+        </form>
+      </section>
+    </main>
+    <div id="app" hidden>
+      <header>
+        <div class="wrap bar">
+          <a class="brand" href="#overview"><img src="/orbit.svg" alt="" /> Familiar</a>
+          <nav aria-label="Dashboard">
+            <a href="#overview"><span data-icon="grid"></span>Overview</a>
+            <a href="#conversations" id="historyNav"><span data-icon="chat"></span>Conversations</a>
+            <a href="#agents"><span data-icon="network"></span>Agents</a>
+            <a href="#activity"><span data-icon="pulse"></span>Activity</a>
+          </nav>
+          <div class="tools">
+            <span id="sync" role="status"></span>
+            <button
+              id="refresh"
+              data-icon="refresh"
+              title="Refresh now"
+              aria-label="Refresh now"
+            ></button>
+            <button id="logout" data-icon="logout" title="Sign out" aria-label="Sign out"></button>
+          </div>
+        </div>
+      </header>
+      <main class="wrap">
+        <div id="warning" hidden role="alert"></div>
+        <section id="overview" hidden>
+          <div class="hero landscape">
+            <img class="orbit" src="/orbit.svg" alt="" />
+            <div class="heading">
+              <div class="eyebrow" id="health"></div>
+              <h1>Service overview</h1>
+              <p id="version"></p>
+            </div>
+          </div>
+          <div class="grid">
+            <section class="panel voice">
+              <div class="row">
+                <h2><span data-icon="pulse"></span>Voice latency</h2>
+                <a href="#activity">Activity <span data-icon="arrow"></span></a>
+              </div>
+              <div id="performance"></div>
+            </section>
+            <section class="panel services">
+              <div class="row">
+                <h2><span data-icon="server"></span>Services</h2>
+              </div>
+              <div id="services"></div>
+            </section>
+            <section class="panel" id="latest">
+              <div class="row">
+                <h2><span data-icon="chat"></span>Recent conversations</h2>
+                <a href="#conversations">View all <span data-icon="arrow"></span></a>
+              </div>
+              <div id="recent"></div>
+            </section>
+            <section class="panel" id="side">
+              <div class="row">
+                <h2><span data-icon="network"></span>Side2 agents</h2>
+                <a href="#agents">View all <span data-icon="arrow"></span></a>
+              </div>
+              <div id="sideSummary"></div>
+            </section>
+            <section class="panel wide">
+              <div class="row">
+                <h2><span data-icon="monitor"></span>Client activity</h2>
+                <small>Since startup</small>
+              </div>
+              <div id="clients"></div>
+            </section>
+          </div>
+        </section>
+        <section id="conversations" hidden>
+          <div class="heading">
+            <h1>Conversations</h1>
+            <p>Latest 50 threads across permitted devices</p>
+          </div>
+          <div class="panel split">
+            <div id="sidebar">
+              <div class="filters">
+                <input
+                  type="search"
+                  id="search"
+                  placeholder="Filter by last question"
+                  aria-label="Filter by last question"
+                /><select id="owner" aria-label="Filter by client"></select>
+              </div>
+              <div id="threads"></div>
+            </div>
+            <article id="reader">
+              <button id="back"><span data-icon="back"></span> All conversations</button>
+              <div id="messages"></div>
+            </article>
+          </div>
+        </section>
+        <section id="agents" hidden>
+          <div class="heading">
+            <h1>Side2 agents</h1>
+            <p id="agentStatus"></p>
+          </div>
+          <div class="panel">
+            <div class="filters">
+              <input
+                type="search"
+                id="agentSearch"
+                placeholder="Find a project, task or host"
+                aria-label="Find a project, task or host"
+              />
+              <select id="agentState" aria-label="Filter agents">
+                <option value="">All states</option>
+                <option value="attention">Needs input</option>
+                <option value="working">Working</option>
+                <option value="idle">Idle</option>
+                <option value="blocked">Blocked</option>
+                <option value="unknown">Unknown</option>
+              </select>
+            </div>
+            <div id="roster"></div>
+          </div>
+        </section>
+        <section id="activity" hidden>
+          <div class="heading">
+            <h1>Activity</h1>
+            <p>Last 100 requests since startup · Times measured on the server</p>
+          </div>
+          <div class="panel">
+            <div class="filters">
+              <select id="kind" aria-label="Filter activity">
+                <option value="">All requests</option>
+                <option value="voice">Voice turn</option>
+                <option value="chat">Text turn</option>
+                <option value="spoken">Spoken turn</option>
+                <option value="listen">Live transcript</option>
+                <option value="transcribe">Transcription</option>
+                <option value="speak">Speech</option>
+              </select>
+              <label><input id="issues" type="checkbox" /> Only issues</label>
+            </div>
+            <div id="log"></div>
+          </div>
+          <p class="note">
+            Voice timing starts after the recording arrives. First audio measures time to the first
+            outgoing audio packet. Synthesis can overlap with generation and includes all speech
+            clips.
+          </p>
+        </section>
+      </main>
+      <footer class="wrap">
+        <span><span data-icon="lock"></span>Read-only</span><span id="updated"></span>
+      </footer>
+    </div>
+  </body>
+</html>
