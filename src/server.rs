@@ -85,6 +85,7 @@ struct App {
     activity: dashboard::Activity,
     renderer: Option<images::Renderer>,
     agents: Feed,
+    observer: Option<crate::observer::Observer>,
     db: sqlx::SqlitePool,
     upstream: Providers,
     turns: Semaphore,
@@ -129,7 +130,9 @@ async fn auth(
         | "/v1/dashboard/conversations"
         | "/v1/dashboard/conversations/{owner}/{id}" => client.can(Dashboard),
         "/v1/agents" if request.method() == Method::PUT => client.can(Publish),
-        "/v1/agents" | "/v1/agents/attention" | "/v1/agents/briefing" => client.can(Agents),
+        "/v1/agents" | "/v1/agents/sessions" | "/v1/agents/attention" | "/v1/agents/briefing" => {
+            client.can(Agents)
+        }
         "/v1/status" => !client.can(Publish) && !client.can(Dashboard),
         "/v1/conversations" | "/v1/conversations/{id}" => client.can(History),
         "/v1/turns"
@@ -167,6 +170,18 @@ async fn publish(State(app): State<Shared>, Json(snapshot): Json<Snapshot>) -> R
     app.agents.publish(snapshot)?;
     Ok(StatusCode::NO_CONTENT)
 }
+impl App {
+    fn sessions(&self) -> Option<crate::observer::Snapshot> {
+        self.observer.as_ref()?.snapshot()
+    }
+}
+async fn sessions(State(app): State<Shared>) -> Json<Value> {
+    let Some(s) = app.sessions() else {
+        return Json(json!({"fresh":false,"hosts":[],"sessions":[]}));
+    };
+    let rows:Vec<_>=s.agents.iter().map(|a|json!({"host":a.host,"project":a.project,"tab":a.tab,"task":a.task,"harness":a.harness,"state":a.state})).collect();
+    Json(json!({"fresh":true,"hosts":s.hosts,"sessions":rows}))
+}
 async fn agents(State(app): State<Shared>) -> Json<Value> {
     Json(app.agents.view())
 }
@@ -188,7 +203,7 @@ async fn status(State(app): State<Shared>, Extension(client): Extension<Identity
     }
     Json(
         json!({"name":"Familiar","notes":app.actions.notes.is_some() && client.can(Scope::Notes),"image_generation":app.renderer.is_some() && client.can(Scope::Images),"voice_choices":voices,"live_captions":app.captions.is_some(),"voice_dialog":app.captions.is_some() && c.stt.is_some() && c.tts.is_some(),"quick_voice":app.upstream.quick.is_some(),"version":env!("CARGO_PKG_VERSION"),"model":c.model,
-        "device":client.id!="owner","agents_read":client.can(Scope::Agents),
+        "device":client.id!="owner","agents_read":client.can(Scope::Agents),"agent_sessions":client.can(Scope::Agents) && app.sessions().is_some(),
         "search_configured":client.can(Scope::Search) && app.upstream.search_url.is_some(),"timezone":c.timezone,
         "spoken_turns":c.tts.is_some(), "transcription_configured":c.stt.is_some(),"speech_configured":c.tts.is_some()}),
     )
@@ -333,7 +348,12 @@ async fn turn(
         .take_while(|t| t["agent_status"] == true)
         .filter_map(|t| t["user"].as_str())
         .collect();
-    if let Some(answer) = app.agents.answer(&input.text, &previous, agents) {
+    if let Some(answer) = app
+        .sessions()
+        .filter(|_| agents)
+        .and_then(|s| crate::agents::named(&s, &input.text, &previous))
+        .or_else(|| app.agents.answer(&input.text, &previous, agents))
+    {
         if !agents {
             return Err(Failure::Forbidden);
         }
@@ -580,6 +600,7 @@ pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
         access,
         activity: dashboard::Activity::new(),
         agents: Feed::default(),
+        observer: crate::observer::Observer::open(config.connectors.as_deref())?,
         captions,
         capture: Semaphore::new(1),
         db: db.clone(),
@@ -621,6 +642,7 @@ pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
                 .put(publish)
                 .layer(DefaultBodyLimit::max(128 * 1024)),
         )
+        .route("/v1/agents/sessions", get(sessions))
         .route("/v1/agents/attention", get(attention))
         .route("/v1/agents/briefing", get(briefing))
         .route("/v1/firmware/cores3", get(firmware_header))

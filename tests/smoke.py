@@ -298,6 +298,7 @@ def mcp_check(first, expected_png=None):
                 "familiar_image",
                 "familiar_images",
                 "familiar_agents",
+                "familiar_sessions",
                 "familiar_status",
                 "familiar_dashboard",
                 "familiar_conversations",
@@ -330,6 +331,7 @@ def mcp_check(first, expected_png=None):
                 assert base64.b64decode(block["data"]) == expected_png
                 return
             assert not tool("agents")["fresh"]
+            assert not tool("sessions")["fresh"]
             assert tool("status")["name"] == "Familiar"
             assert len(tool("conversations")["conversations"]) == 1
             cid = first["conversation_id"]

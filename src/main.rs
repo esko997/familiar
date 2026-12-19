@@ -4,6 +4,7 @@ mod client;
 mod live;
 mod mcp;
 mod notes;
+mod observer;
 mod search;
 mod server;
 mod spoken;
@@ -71,6 +72,8 @@ enum Action {
     Dashboard,
     /// Read the current agent status and input requests.
     Agents,
+    /// List fresh agent labels, hosts, tabs and states from Side2.
+    Sessions,
     /// Accept a specific unexpired proposal after reviewing its text.
     Confirm { id: String },
     /// Discard a specific proposal.
@@ -263,6 +266,7 @@ async fn main() -> Result<()> {
         )?,
         List => client.get("/v1/conversations").await?,
         History { id } => client.history(&id).await?,
+        Sessions => client.get("/v1/agents/sessions").await?,
         Agents => client.get("/v1/agents").await?,
         Dashboard => client.get("/v1/dashboard").await?,
         Status => client.get("/v1/status").await?,

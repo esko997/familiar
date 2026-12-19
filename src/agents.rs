@@ -1,5 +1,4 @@
-//! Read-only federation snapshots. No Side2 credentials, remote execution,
-//! terminal text, or language model are involved in this service.
+//! Answer agent questions locally from identity-bound observations or the aggregate feed.
 mod intent;
 use crate::server::{Failure, Result};
 use intent::{Kind, Question, words};
@@ -12,6 +11,57 @@ use std::{
 
 const WINDOW: Duration = Duration::from_secs(30 * 60);
 const TTL: Duration = Duration::from_secs(30);
+/// Match an entire spoken shell name and optional location. Do not choose
+/// between identical labels or treat adjacent words as a fuzzy name.
+fn matching<'a>(
+    s: &'a crate::observer::Snapshot,
+    terms: &[String],
+) -> Vec<&'a crate::observer::Agent> {
+    if terms.is_empty() {
+        return vec![];
+    }
+    s.agents
+        .iter()
+        .filter(|a| {
+            let task = intent::Utterance::new(&a.task).terms();
+            let context = words(&format!("{} {} {} {}", a.host, a.project, a.tab, a.task));
+            !task.is_empty()
+                && task.iter().all(|t| terms.contains(t))
+                && terms.iter().all(|t| context.contains(t))
+        })
+        .collect()
+}
+
+pub fn named(s: &crate::observer::Snapshot, text: &str, prior: &[&str]) -> Option<String> {
+    let q = Question::parse(text, prior)?;
+    if q.others || !matches!(q.kind, Kind::Summary | Kind::Details) {
+        return None;
+    }
+    let matches = matching(s, &q.terms);
+    match matches.as_slice() {
+        [] => None,
+        [a] => {
+            let state = match a.state.as_str() {
+                "unknown" => "has no reported state".to_string(),
+                "exited" => "has exited".into(),
+                other => format!("is {other}"),
+            };
+            let detail = if q.kind == Kind::Details {
+                " I can see status and labels only."
+            } else {
+                ""
+            };
+            Some(format!(
+                "{} {state} on {}, in {} under {}.{detail}",
+                a.task, a.host, a.tab, a.project
+            ))
+        }
+        many => Some(format!(
+            "I found {} matching agents. Please include the host, project, or tab.",
+            many.len()
+        )),
+    }
+}
 
 #[derive(Deserialize, Serialize, Clone, Copy, PartialEq)]
 #[serde(rename_all = "snake_case")]

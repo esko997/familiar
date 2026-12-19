@@ -233,6 +233,7 @@ daemon or open another port.
 | `familiar_draw` | `prompt`, optional `request_id` | Queues an explicit drawing request and saves the exchange |
 | `familiar_images` | none | Lists permitted picture jobs without prompts |
 | `familiar_image` | `image_id` | Returns an MCP image block when ready, otherwise job metadata |
+| `familiar_sessions` | none | Reads fresh Side2 session labels and states |
 | `familiar_agents` | none | Reads current agent states, attention flags and a short briefing |
 | `familiar_conversations` | none | Lists up to 50 recent threads with counts and Unix timestamps |
 | `familiar_history` | `conversation_id` | Reads the last 50 exchanges in chronological order |
@@ -403,6 +404,32 @@ reflects a pending prompt or a blocked agent. Each snapshot supports up to
 64 unique hosts and 256 agents. The service rejects unknown fields.
 `GET /v1/agents/attention` returns `pending`, `clear` or `unavailable` as
 plain text. `GET /v1/agents/briefing` returns just the JSON briefing.
+
+
+### Named Side2 sessions
+
+Ask “What's going on with the agent shell pocket-dev?” or use
+`familiar sessions`, `familiar_sessions` or `GET /v1/agents/sessions`.
+The optional direct observer adds shell names, tabs and harnesses to the
+aggregate view. Requests require the `agents` scope. A duplicate name
+needs a host, project or tab to disambiguate it.
+
+In the private connectors directory, place these three files.
+
+* `observer.json` containing
+  `{"url":"wss://hub.example:8786/v2","host":"desktop"}`. Use the exact
+  Side2 hub peer ID and a URL covered by its certificate.
+* `observer-ca.pem` containing the hub's trusted CA.
+* `observer.token` containing a dedicated token with file mode 0600.
+  For the original v2 protocol grant `workspace:read` and `term:meta`.
+  Add `fleet:read` and `fleet:route` for connected peers. The legacy
+  metadata grant also allows clearing flags in Side2. The observer only
+  sends `fleet.status`, `workspace.get` and `terminal.list`.
+
+The observer refreshes every six seconds. It drops disconnected or stale
+views after at most 18 seconds. Only display fields are returned. Neither
+terminal text nor internal session identifiers go to the model or clients.
+The independent activity feed still provides recent work and attention.
 
 ## Web search
 

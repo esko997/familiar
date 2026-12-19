@@ -32,12 +32,12 @@ pub(super) fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
-struct Utterance {
+pub(super) struct Utterance {
     tokens: Vec<String>,
     phrase: String,
 }
 impl Utterance {
-    fn new(text: &str) -> Self {
+    pub(super) fn new(text: &str) -> Self {
         let tokens = words(text);
         let phrase = format!(" {} ", tokens.join(" "));
         Self { tokens, phrase }
@@ -52,11 +52,11 @@ impl Utterance {
             .iter()
             .any(|s| self.phrase.contains(&format!(" {s} ")))
     }
-    fn terms(&self) -> Vec<String> {
+    pub(super) fn terms(&self) -> Vec<String> {
         // Keep project, tab and host names. Speech fillers, request verbs
         // and words describing a dimension aren't part of a label.
         const COMMON: &str = "about across active activity actually agent agents all also am an and any anybody anyone anything are ask at attention
-            be been being blocked brief briefing busy by can check connected conversation conversations could currently
+            be been being blocked brief briefing busy by can check connected conversation conversations could current currently shell shells named called
             couldn details did didn do does doing don done else everyone everything federation fleet for from get give going
             guess had has have haven hey hi how host hosts idle in info information input is it its just know last lately hour hours few minutes yesterday earlier available
             latest list live long machine machines me mean meant more most much my name names ones same need needs now of oh ok
@@ -212,7 +212,10 @@ impl Question {
             Hosts
         } else if projects && u.has("what which list many all") && !specific {
             Projects
-        } else if u.has("which who any many list show") && u.has("working busy active") {
+        } else if (u.has("which who any many list show")
+            || u.any(&["active agents", "agents are active"]))
+            && u.has("working busy active")
+        {
             Working
         } else if u.has("which who any many list show") && u.has("idle") {
             Idle
