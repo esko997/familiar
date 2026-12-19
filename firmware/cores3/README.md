@@ -18,6 +18,31 @@ model calls and speech.
 3. Hold again to continue the conversation. A short tap wakes the companion
    or makes it wave. Hold to speak directly from a dark screen.
 
+### Review a Switchyard note
+
+With Notes enabled for this device, try “Make a note on Switchyard
+capturing my idea for a solar-powered timer” or “Append to the Switchyard
+note LILAC saying test boot time on the laptop.”
+
+Wait for **REVIEW** after the spoken preview. At zero volume the screen
+opens immediately after the text reply. Check the destination and
+transcription. Tap **More** to see subsequent pages. Tap **Confirm** on
+the last page to submit once, or **Cancel** on any page to discard.
+The microphone stays off while reviewing. Each new page ignores taps
+for the first half second and requires a fresh press and release.
+
+The server expires the request after one minute, including time spent
+speaking. The device countdown begins on receipt and can finish slightly
+later. Stopping playback, waiting for expiry or rebooting never approves
+a request. Approval requires a deliberate touch, and anyone holding the
+device can touch **Confirm**. The device shows the result on
+screen and never retries a decision automatically. If the result is
+uncertain, check Switchyard before submitting again.
+
+The small display uses straight quotes and plain dashes. Characters
+outside its Latin font may appear as Unicode values such as `[U+00E9]`.
+The display conversion leaves the actual note unchanged.
+
 ### Pictures
 
 On a server with [drawings enabled](../../README.md#pictures) for this
@@ -190,6 +215,12 @@ python tools/device.py --port "$FAMILIAR_PORT" token --token-file "$HOME/.config
 ```
 
 ## USB checks
+
+The `review` command opens a **TEST REVIEW** sample while idle. Wait
+at least half a second, then use `confirm` or `cancel` to close the
+sample. This test never writes to Switchyard. The board rejects both
+USB decisions during a real review. Keep screen captures private since
+they may include the current draft.
 
 ```sh
 python tools/device.py --port "$FAMILIAR_PORT" info

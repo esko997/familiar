@@ -5,13 +5,63 @@
 #include "../src/ota.h"
 #include "../src/picker.h"
 #include "../src/profiles.h"
+#include "../src/review.h"
 #include "../src/spoken.h"
 #include "../src/stream.h"
 #include <cassert>
 #include <fstream>
 #include <vector>
 
+static void reviewTest() {
+  assert(ActionTicket::valid("01234567-89AB-4cde-9abc-def012345678"));
+  for (const char *bad : {"", "confirm", "01234567-89ab-4cde-9abc-def01234567/",
+                          "01234567_89ab-4cde-9abc-def012345678",
+                          "01234567-89ab-4cde-9abc-def012345678/confirm"})
+    assert(!ActionTicket::valid(bad));
+  assert(!ActionTicket::valid(nullptr));
+
+  ActionTicket ticket{};
+  const uint32_t start = UINT32_MAX - 250;
+  ticket.received = start;
+  assert(ticket.secondsLeft(start) == 60);
+  assert(ticket.secondsLeft(start + 1000) == 59);
+  assert(ticket.secondsLeft(start + 59999) == 1);
+  assert(!ticket.secondsLeft(start + 60000));
+
+  using K = ReviewButtons::Key;
+  ReviewButtons b;
+  b.reset(start);
+  // A press carried over from the previous screen cannot submit.
+  assert(b.sample(start + 500, true, false, 235, 205) == K::None);
+  assert(b.sample(start + 600, false, false, 235, 205) == K::None);
+  assert(b.sample(start + 700, true, true, 235, 205) == K::None);
+  assert(b.sample(start + 800, false, false, 235, 205) == K::Primary);
+  assert(b.sample(start + 810, false, false, 235, 205) == K::None);
+  // A fresh More page ignores the second tap of a double tap.
+  b.reset(1000);
+  b.sample(1350, false, false, 200, 205);
+  b.sample(1400, true, true, 200, 205);
+  assert(b.sample(1600, false, false, 200, 205) == K::None);
+  // Dragging out and back, or pressing between controls, cannot submit.
+  b.sample(1700, true, true, 200, 205);
+  b.sample(1800, true, false, 65, 205);
+  b.sample(1900, true, false, 200, 205);
+  assert(b.sample(2000, false, false, 200, 205) == K::None);
+  b.sample(2100, true, true, 142, 205);
+  assert(b.sample(2200, false, false, 142, 205) == K::None);
+  b.sample(2300, true, true, 70, 205);
+  assert(b.sample(2400, false, false, 70, 205) == K::Secondary);
+
+  char glyph[12];
+  assert(reviewGlyph("a", glyph) == 1 && !strcmp(glyph, "a"));
+  assert(reviewGlyph("’", glyph) == 3 && !strcmp(glyph, "'"));
+  assert(reviewGlyph("é", glyph) == 2 && !strcmp(glyph, "[U+00E9]"));
+  assert(reviewGlyph("📖", glyph) == 4 && !strcmp(glyph, "[U+1F4D6]"));
+  assert(reviewGlyph("\xe2", glyph) == 1 && !strcmp(glyph, "[?]"));
+}
+
 int main(int argc, char **argv) {
+  reviewTest();
   uint8_t frame[16]{};
   audio::put(frame, 12);
   assert(spoken::offset(frame, 16) == 16);

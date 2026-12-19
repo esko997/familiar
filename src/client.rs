@@ -57,6 +57,15 @@ impl Client {
             .json()
             .await?)
     }
+    pub async fn decide(&self, id: &str, confirm: bool) -> Result<Value> {
+        let id = uuid::Uuid::parse_str(id)?;
+        let op = if confirm { "confirm" } else { "cancel" };
+        let req = self
+            .http
+            .post(format!("{}/v1/actions/{id}/{op}", self.base))
+            .json(&json!({}));
+        Ok(self.send(req).await?.json().await?)
+    }
     pub async fn draw(&self, prompt: &str, request_id: Option<String>) -> Result<Value> {
         let req = self
             .http

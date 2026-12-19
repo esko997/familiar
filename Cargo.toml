@@ -1,6 +1,6 @@
 [package]
 name = "familiar"
-version = "0.11.0"
+version = "0.12.0"
 edition = "2024"
 publish = false
 description = "Local assistant service, CLI and MCP server"
@@ -19,6 +19,7 @@ rmcp = { version = "3", features = ["server", "transport-io", "macros"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
+sha2 = "0.10"
 subtle = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "time", "fs", "io-util", "process"] }
 uuid = { version = "1", features = ["v4", "serde"] }

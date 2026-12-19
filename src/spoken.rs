@@ -148,6 +148,10 @@ pub async fn read(mut response: reqwest::Response, tx: Opening) -> Result<String
 pub fn packet(answer: &crate::Turn, text: &str, cut: usize, wav: &[u8]) -> Vec<u8> {
     let mut meta =
         json!({"conversation_id":answer.conversation_id, "text":text, "opening_bytes":cut});
+    if let Some(id) = &answer.action_id {
+        meta["action_id"] = json!(id);
+        meta["action_preview"] = json!(answer.action_preview);
+    }
     if let Some(id) = &answer.image_id {
         meta["image_id"] = json!(id);
     }

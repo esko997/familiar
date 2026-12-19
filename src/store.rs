@@ -45,6 +45,17 @@ async fn migrate(db: &SqlitePool) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub enum Kind {
+    Chat,
+    Image,
+    Private,
+}
+
+fn fingerprint(text: &str) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes()).to_vec()
+}
+
 pub async fn replay(db: &SqlitePool, owner: &str, agents: bool, ask: &Ask) -> Result<Option<Turn>> {
     let Some(key) = ask.request_id.as_ref() else {
         return Ok(None);
@@ -58,7 +69,16 @@ pub async fn replay(db: &SqlitePool, owner: &str, agents: bool, ask: &Ask) -> Re
     .fetch_optional(db)
     .await?;
     if let Some((thread, id, prompt, answer, starts)) = row {
-        if prompt != ask.text
+        let digest: Option<Vec<u8>> =
+            sqlx::query_scalar("SELECT digest FROM private_turns WHERE turn_id=?")
+                .bind(&id)
+                .fetch_optional(db)
+                .await?;
+        let matches = match digest {
+            Some(saved) => saved == fingerprint(&ask.text),
+            None => prompt == ask.text,
+        };
+        if !matches
             || starts != ask.conversation_id.is_none()
             || ask.conversation_id.as_ref().is_some_and(|s| *s != thread)
         {
@@ -81,6 +101,8 @@ pub async fn replay(db: &SqlitePool, owner: &str, agents: bool, ask: &Ask) -> Re
             .await?;
         return Ok(Some(Turn {
             image_id,
+            action_id: None,
+            action_preview: None,
             sources,
             conversation_id: thread,
             turn_id: id,
@@ -97,8 +119,11 @@ pub async fn create(
     ask: Ask,
     answer: String,
     sources: Vec<Source>,
-    image: bool,
+    kind: Kind,
 ) -> Result<Turn> {
+    let image = matches!(kind, Kind::Image);
+    // Save only placeholders and a retry fingerprint for private interactions.
+    let private = matches!(kind, Kind::Private);
     let starts = ask.conversation_id.is_none();
     let thread = ask
         .conversation_id
@@ -110,19 +135,30 @@ pub async fn create(
     )
     .bind(&thread)
     .bind(&id)
-    .bind(ask.text)
-    .bind(&answer)
+    .bind(if private { "[Private action]" } else { &ask.text })
+    .bind(if private { "Private request. Check the destination before trying again." } else { &answer })
     .bind(ask.request_id.as_deref().filter(|_| owner == "owner"))
     .bind(starts).bind(owner).bind(is_status)
     .execute(&mut *tx)
     .await?;
     if owner != "owner"
-        && let Some(key) = ask.request_id
+        && let Some(key) = &ask.request_id
     {
         sqlx::query("INSERT INTO device_requests(owner,request_key,turn_id) VALUES(?,?,?)")
             .bind(owner)
             .bind(key)
             .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    if private {
+        sqlx::query("INSERT INTO private_turns(turn_id,digest) VALUES (?,?)")
+            .bind(&id)
+            .bind(if ask.request_id.is_some() {
+                fingerprint(&ask.text)
+            } else {
+                vec![]
+            })
             .execute(&mut *tx)
             .await?;
     }
@@ -149,6 +185,8 @@ pub async fn create(
     }
     tx.commit().await?;
     Ok(Turn {
+        action_id: None,
+        action_preview: None,
         image_id: image.then(|| id.clone()),
         sources,
         conversation_id: thread,
@@ -179,9 +217,18 @@ pub async fn history(
     id: &str,
     limit: i64,
 ) -> Result<Vec<Value>> {
-    type Exchange = (String, String, String, i64, Option<String>, bool, bool);
+    type Exchange = (
+        String,
+        String,
+        String,
+        i64,
+        Option<String>,
+        bool,
+        bool,
+        bool,
+    );
     let rows: Vec<Exchange> = sqlx::query_as(
-        "SELECT id,prompt,answer,created,payload,is_status,EXISTS(SELECT 1 FROM image_jobs WHERE turn_id=turns.id) FROM turns LEFT JOIN turn_sources ON turn_id=turns.id WHERE owner=? AND (is_status=0 OR ?) AND thread=? ORDER BY seq DESC LIMIT ?",
+        "SELECT id,prompt,answer,created,payload,is_status,EXISTS(SELECT 1 FROM image_jobs WHERE turn_id=turns.id),EXISTS(SELECT 1 FROM private_turns WHERE turn_id=turns.id) FROM turns LEFT JOIN turn_sources ON turn_id=turns.id WHERE owner=? AND (is_status=0 OR ?) AND thread=? ORDER BY seq DESC LIMIT ?",
     )
     .bind(owner).bind(agents).bind(id)
     .bind(limit)
@@ -192,19 +239,25 @@ pub async fn history(
     }
     rows.into_iter()
         .rev()
-        .map(|(key, user, assistant, ts, sources, is_status, image)| {
-            let mut turn = json!({"turn_id":key,"user":user,"assistant":assistant,"created_at":ts});
-            if image {
-                turn["image_id"] = json!(key);
-            }
-            if is_status {
-                turn["agent_status"] = json!(true);
-            }
-            if let Some(data) = sources {
-                turn["sources"] = serde_json::from_str(&data).map_err(|_| Failure::Database)?;
-            }
-            Ok(turn)
-        })
+        .map(
+            |(key, user, assistant, ts, sources, is_status, image, private)| {
+                let mut turn =
+                    json!({"turn_id":key,"user":user,"assistant":assistant,"created_at":ts});
+                if private {
+                    turn["private"] = json!(true);
+                }
+                if image {
+                    turn["image_id"] = json!(key);
+                }
+                if is_status {
+                    turn["agent_status"] = json!(true);
+                }
+                if let Some(data) = sources {
+                    turn["sources"] = serde_json::from_str(&data).map_err(|_| Failure::Database)?;
+                }
+                Ok(turn)
+            },
+        )
         .collect()
 }
 
@@ -273,7 +326,7 @@ mod tests {
                 ask,
                 format!("answer {i}"),
                 vec![],
-                false,
+                Kind::Chat,
             )
             .await
             .unwrap();

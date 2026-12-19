@@ -4,6 +4,7 @@
 #include "interaction.h"
 #include "ota.h"
 #include "profiles.h"
+#include "review.h"
 #include "stream.h"
 
 struct Settings {
@@ -17,6 +18,8 @@ enum class Job {
   Demo,
   Briefing,
   Picture,
+  Confirm,
+  Cancel,
   Bench,
   Legacy,
   Story,
@@ -28,6 +31,7 @@ struct Request {
   Job job;
   Choice choice;
   size_t bytes;
+  ActionTicket action;
 };
 struct Update {
   Mode mode;
@@ -35,6 +39,7 @@ struct Update {
   bool done;
   ota::Page page;
   audio::Clip segment;
+  ActionTicket action;
 };
 extern Settings settings;
 extern uint8_t *sound;

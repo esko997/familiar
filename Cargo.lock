@@ -517,7 +517,7 @@ dependencies = [
 
 [[package]]
 name = "familiar"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -531,6 +531,7 @@ dependencies = [
  "rmcp",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sqlx",
  "subtle",
  "tokio",

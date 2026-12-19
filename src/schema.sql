@@ -34,3 +34,9 @@ CREATE TABLE IF NOT EXISTS image_jobs (
     png BLOB
 );
 CREATE INDEX IF NOT EXISTS image_states ON image_jobs(state);
+
+-- Only metadata and an optional retry fingerprint, never proposed text.
+CREATE TABLE IF NOT EXISTS private_turns (
+    turn_id TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
+    digest BLOB NOT NULL
+);

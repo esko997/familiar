@@ -15,6 +15,7 @@ pub enum Scope {
     Publish,
     Dashboard,
     Images,
+    Notes,
 }
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,7 +47,7 @@ impl Access {
             token: owner,
             identity: Identity {
                 id: "owner".into(),
-                scopes: [Chat, Search, History, Agents, Images].into(),
+                scopes: [Chat, Search, History, Agents, Images, Notes].into(),
                 history_for: vec![],
                 images_for: vec![],
             },
@@ -70,6 +71,7 @@ impl Access {
                             || client.scopes.len() == 1)
                         && ((client.history_for.is_empty() && client.images_for.is_empty())
                             || client.can(Dashboard))
+                        && (!client.can(Notes) || client.can(Chat))
                         && (!client.can(Images) || client.can(Chat))
                         && (!client.can(Search) || client.can(Chat))
                         && entries

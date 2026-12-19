@@ -17,7 +17,9 @@ enum class Mode {
   Speaking,
   Happy,
   Error,
-  Picture
+  Picture,
+  Review,
+  Sending
 };
 const char *label(Mode state);
 class Companion {
@@ -44,6 +46,9 @@ public:
   void render(Mode mode, uint32_t age, const String &message, float level,
               bool online, uint8_t index, bool canStop, const Battery &battery,
               bool envelope, bool buffering, bool pictures);
+  // Draw one page. Return the next text offset, or zero on the last page.
+  size_t review(const String &text, size_t start, unsigned seconds,
+                const char *title, const char *primary, const char *secondary);
   void picture(const uint16_t *pixels);
   void picker(uint8_t index, uint8_t volume, const char *name,
               const char *voice, const char *notice, bool quick,

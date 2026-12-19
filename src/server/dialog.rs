@@ -176,6 +176,10 @@ async fn reply(
     let (answer, early) = tokio::try_join!(turn(app, client, ask, Some(tx)), opening)?;
     let text = spoken::passage(&answer.text);
     let mut meta = json!({"text":text,"conversation_id":answer.conversation_id});
+    if let Some(id) = &answer.action_id {
+        meta["action_id"] = json!(id);
+        meta["action_preview"] = json!(answer.action_preview);
+    }
     if let Some(id) = &answer.image_id {
         meta["image_id"] = json!(id);
     }

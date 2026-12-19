@@ -21,8 +21,9 @@ const uint32_t skies[][9] = {{0x152345, 0x19284f, 0x1d3059, 0x243966, 0x304475,
 } // namespace
 const char *label(Mode mode) {
   static const char *names[] = {
-      "SETUP",    "LINKING", "READY",    "DOZING", "LISTENING", "TRANSCRIBING",
-      "THINKING", "ANSWER",  "SPEAKING", "READY",  "OFFLINE",   "PICTURE"};
+      "SETUP",        "LINKING",  "READY",  "DOZING",   "LISTENING",
+      "TRANSCRIBING", "THINKING", "ANSWER", "SPEAKING", "READY",
+      "OFFLINE",      "PICTURE",  "REVIEW", "SENDING"};
   return names[unsigned(mode)];
 }
 bool Companion::begin() {

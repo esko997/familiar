@@ -89,6 +89,9 @@ def main():
     for name in (
         "info",
         "tap",
+        "review",
+        "confirm",
+        "cancel",
         "picture",
         "doze",
         "demo",

@@ -1,4 +1,5 @@
 #include "picker.h"
+#include "review.h"
 
 void Companion::picker(uint8_t index, uint8_t volume, const char *name,
                        const char *voice, const char *notice, bool quick,
@@ -154,4 +155,62 @@ void Companion::firmware(ota::Page page, const String &line) {
   key(3, 60, "Back", false);
   key(71, 86, locked ? "Wait" : available ? "Install" : "Check", true);
   image.pushSprite(0, 0);
+}
+
+size_t Companion::review(const String &text, size_t start, unsigned seconds,
+                         const char *title, const char *primary,
+                         const char *secondary) {
+  ox = oy = 0;
+  flip = 1;
+  image.fillScreen(rgb(ink));
+  image.setFont(&fonts::Font0);
+  image.setTextSize(2);
+  image.setTextDatum(middle_left);
+  image.setTextColor(rgb(aqua));
+  image.drawString(title, 14, 21);
+  char clock[8];
+  snprintf(clock, sizeof clock, "%us", seconds);
+  image.setTextDatum(middle_right);
+  image.setTextColor(rgb(seconds > 10 ? gold : orange));
+  image.drawString(clock, 306, 21);
+
+  bevel(4, 20, 152, 67, 4, 0x1b2b4d);
+  image.setFont(&fonts::Font2);
+  image.setTextSize(1);
+  image.setTextColor(rgb(cream));
+  image.setTextDatum(middle_left);
+  // Long unbroken labels can span lines. Only the last page gets the
+  // affirmative action. The input is the display-safe ASCII form.
+  for (int row = 0; row < 7 && start < text.length(); ++row) {
+    size_t end = start, space = start;
+    int width = 0;
+    while (end < text.length()) {
+      width += image.textWidth(text.substring(end, end + 1));
+      if (width > 284 && end > start)
+        break;
+      if (text[end] == ' ')
+        space = end;
+      ++end;
+    }
+    if (end < text.length() && space > start)
+      end = space;
+    image.drawString(text.substring(start, end), 18, 53 + row * 18);
+    start = end;
+    while (start < text.length() && text[start] == ' ')
+      ++start;
+  }
+  const bool more = start < text.length();
+  image.setFont(&fonts::Font0);
+  image.setTextSize(2);
+  image.setTextColor(rgb(ink));
+  image.setTextDatum(middle_center);
+  using B = ReviewButtons;
+  auto button = [&](int x, int w, uint32_t color, const char *label) {
+    bevel(x / 2, B::top / 2, w / 2, B::height / 2, 4, color);
+    image.drawString(label, x + w / 2, B::top + B::height / 2);
+  };
+  button(B::left, B::leftWidth, cream, secondary);
+  button(B::right, B::rightWidth, more ? gold : aqua, more ? "More" : primary);
+  image.pushSprite(0, 0);
+  return more ? start : 0;
 }

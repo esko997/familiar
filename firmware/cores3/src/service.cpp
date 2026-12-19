@@ -93,6 +93,25 @@ void sendUpdate(Mode mode, const char *message, bool done = false,
   strlcpy(e.message, message, sizeof e.message);
   xQueueSend(updates, &e, portMAX_DELAY);
 }
+// Keep the exact review text with its ticket, independently of the speech
+// segments. The UI waits for the completed reply before enabling any input.
+bool offerReview(const JsonDocument &doc) {
+  if (doc["action_id"].isNull())
+    return true;
+  const char *id = doc["action_id"];
+  const char *key = doc["action_preview"].isNull() ? "text" : "action_preview";
+  const char *text = doc[key];
+  if (!ActionTicket::valid(id) ||
+      doc["action_id"].as<JsonString>().size() != 36 || !text || !*text ||
+      strlen(text) > 450 || strlen(text) != doc[key].as<JsonString>().size())
+    return false;
+  Update e{};
+  e.mode = Mode::Review;
+  e.action.received = millis();
+  copyField(e.action.id, id);
+  copyField(e.message, text);
+  return xQueueSend(updates, &e, portMAX_DELAY) == pdTRUE;
+}
 #include "listen.inc"
 void firmwareUpdate(ota::Page page, const char *message, bool done = true) {
   Update e{};
@@ -118,7 +137,8 @@ int call(const char *path, const uint8_t *body = nullptr, size_t len = 0,
     return 0;
   http.setReuse(false);
   http.setConnectTimeout(6500);
-  http.setTimeout(64000);
+  const bool action = !strncmp(path, "/v1/actions/", 12);
+  http.setTimeout(action ? 15000 : 64000);
   http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
   http.addHeader("Authorization", String("Bearer ") + settings.token);
   if (body)
@@ -140,6 +160,11 @@ int call(const char *path, const uint8_t *body = nullptr, size_t len = 0,
         got = 0;
       }
     }
+  } else if (action) {
+    failure = status == 404 || status == 410 ? "That request expired"
+              : status == 403                ? "Permission denied"
+              : status == 409 ? "Request changed. Check before retrying"
+                              : "Result unknown. Check before retrying";
   } else if (!strcmp(path, "/v1/images/latest/preview")) {
     failure = status == 202   ? "Still drawing. Check again soon"
               : status == 404 ? "Ask me to draw a picture"
@@ -158,7 +183,7 @@ int call(const char *path, const uint8_t *body = nullptr, size_t len = 0,
     failure = "Timed out. Try again";
   else if (status > 0)
     failure = "Service unavailable";
-  Serial.printf("HTTP %s %d %d\n", path, status, got);
+  Serial.printf("HTTP %s %d %d\n", action ? "action" : path, status, got);
   http.end();
   return stopLatch.cancelled() ? 0 : got;
 }
@@ -339,6 +364,29 @@ void process(Request req) {
     return;
   }
   auto profile = resolveProfile(req.choice, fastVoices.load());
+  if (req.job == Job::Confirm || req.job == Job::Cancel) {
+    if (!ActionTicket::valid(req.action.id) ||
+        !req.action.secondsLeft(millis())) {
+      sendUpdate(Mode::Happy, "Request expired", true);
+      return;
+    }
+    char path[64];
+    snprintf(path, sizeof path, "/v1/actions/%s/%s", req.action.id,
+             req.job == Job::Confirm ? "confirm" : "cancel");
+    // Never repeat a decision after a lost response.
+    int got = call(path, reinterpret_cast<const uint8_t *>("{}"), 2);
+    if (!got) {
+      sendUpdate(Mode::Answer, failure, true);
+      return;
+    }
+    const char *text = deserializeJson(doc, jsonBuffer, got)
+                           ? nullptr
+                           : doc["text"].as<const char *>();
+    sendUpdate(Mode::Answer,
+               text && *text ? text : "Result unknown. Check before retrying",
+               true);
+    return;
+  }
   if (req.job == Job::Picture) {
     // The request queue gives this task exclusive use of the audio buffer
     // until the UI consumes the update. Never present a partial frame.
@@ -479,6 +527,10 @@ void process(Request req) {
       !doc["text"].is<const char *>() ||
       !doc["conversation_id"].is<const char *>()) {
     fail("Unexpected reply");
+    return;
+  }
+  if (!demo && !offerReview(doc)) {
+    fail("Invalid action preview");
     return;
   }
   if (!demo)

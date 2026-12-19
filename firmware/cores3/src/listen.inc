@@ -221,6 +221,8 @@ public:
         const char *id = meta["conversation_id"];
         if (!id || strlen(id) != 36 || (!demo && !copyField(conversation, id)))
           return false;
+        if (!demo && !offerReview(meta))
+          return false;
         answer = text;
         sendUpdate(Mode::Answer, answer.c_str());
       } else if (jsonBuffer[0] == 'L' &&

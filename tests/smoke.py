@@ -292,6 +292,8 @@ def mcp_check(first, expected_png=None):
             names = {x["name"] for x in rpc("tools/list", {}, 2)["tools"]}
             assert names == {
                 "familiar_ask",
+                "familiar_confirm",
+                "familiar_cancel",
                 "familiar_draw",
                 "familiar_image",
                 "familiar_images",
@@ -740,6 +742,142 @@ while size := sys.stdin.buffer.read(4):
         )
     del ENV["FAMILIAR_SPEECH_DIR"], ENV["FAMILIAR_DEVICES_FILE"]
     print("PASS live captions, auth, GPU fallback, zero side effects and fast speech")
+
+
+def check_notes(folder, base):
+    """Switchyard-shaped TLS fixture. Never contact a real notes store."""
+    credential = "sy1_" + secrets.token_urlsafe(32)
+    rows = {}
+    writes = []
+
+    class Notes(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def reply(self, status, item):
+            payload = json.dumps(item).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def do_GET(self):
+            assert self.headers["Authorization"] == "Bearer " + credential
+            if self.path == "/api/notes":
+                return self.reply(
+                    200,
+                    {
+                        "notes": [
+                            {k: v for k, v in r.items() if k != "content"}
+                            for r in rows.values()
+                        ]
+                    },
+                )
+            return self.reply(200, rows[self.path.split("/")[-1]])
+
+        def do_POST(self):
+            assert self.headers["Authorization"] == "Bearer " + credential
+            data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            item = data.get("slug", self.path.split("/")[-1])
+            writes.append(item)
+            if self.path == "/api/notes":
+                assert item not in rows
+                rows[item] = {
+                    "id": item,
+                    "content": data["content"],
+                    "title": data["title"],
+                    "revision": "r1",
+                }
+                return self.reply(201, rows[item])
+            if data["expected_revision"] != rows[item]["revision"]:
+                return self.reply(409, {})
+            rows[item].update(content=data["content"], revision="r2")
+            self.reply(200, rows[item])
+
+    device, guest, desk = (secrets.token_hex(32) for _ in range(3))
+    private = folder / "connectors"
+    private.mkdir()
+    config = folder / "notes-devices.json"
+    config.write_text(
+        json.dumps(
+            [
+                {
+                    "identity": {"id": "recorder", "scopes": ["chat", "notes"]},
+                    "token": device,
+                },
+                {"identity": {"id": "guest", "scopes": ["chat"]}, "token": guest},
+                {"identity": {"id": "status", "scopes": ["dashboard"]}, "token": desk},
+            ]
+        )
+    )
+    ENV.update(FAMILIAR_DEVICES_FILE=str(config), FAMILIAR_CONNECTORS=str(private))
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Notes) as srv:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(ENV["FAMILIAR_TLS_CERT"], ENV["FAMILIAR_TLS_KEY"])
+        srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        (private / "notes.origin").write_text(
+            "https://127.0.0.1:" + str(srv.server_port)
+        )
+        (private / "notes.token").write_text(credential)
+        shutil.copy(ENV["FAMILIAR_TLS_CERT"], private / "notes-ca.pem")
+        phrase = "Please make a Switchyard note called Orchard saying Private apple dictation"
+        create = {"text": phrase, "request_id": "apple"}
+        path = "/v1/turns"
+
+        def route(t, verb="confirm"):
+            return "/v1/actions/" + t["action_id"] + "/" + verb
+
+        calls = len(Stub.calls)
+        with daemon(base, folder):
+            assert request("/v1/status", token=device)["notes"]
+            assert not request("/v1/status", token=guest)["notes"]
+            request(path, create, token=guest, code=403)
+            draft = request(path, create, token=device)
+            assert "Private apple" in draft["action_preview"]
+            assert request(path, create, token=device) == draft
+            assert not writes
+            request(route(draft), {}, token=True, code=404)
+            request(route(draft), {}, token=desk, code=403)
+            request(route(draft), {}, token=guest, code=403)
+            request(route(draft), {"content": "replaced"}, token=device, code=422)
+            out = request(route(draft), {}, token=device)
+            assert out["state"] == "saved", out
+            request(route(draft), {}, token=device, code=404)
+            assert "action_id" not in request(path, create, token=device)
+            item = out["note_id"]
+            assert rows[item]["title"] == "Orchard" and len(writes) == 1
+            append = {"text": "Append to the Switchyard note Orchard saying New fruit"}
+            t = request(path, append)
+            assert "Private apple" not in str(t)
+            assert json.loads(cli("cancel", t["action_id"]))["state"] == "cancelled"
+            request(route(t), {}, code=404)
+            t = request(path, append)
+            rows[item]["revision"] = "external"
+            assert request(route(t), {})["state"] == "failed" and len(writes) == 1
+            old = request(path, append)
+            new = request(path, append)
+            request(route(old), {}, code=404)
+            assert json.loads(cli("confirm", new["action_id"]))["state"] == "saved"
+            assert len(writes) == 2 and rows[item]["content"].count("New fruit") == 1
+            assert "New fruit" not in str(
+                request("/v1/conversations/" + new["conversation_id"])
+            )
+            assert "Private apple" not in str(request("/v1/dashboard", token=desk))
+            rows["second"] = {**rows[item], "id": "second"}
+            assert "action_id" not in request(path, append)
+            assert len(Stub.calls) == calls
+            pending = request(path, {"text": phrase})
+        with daemon(base, folder):
+            request(route(pending), {}, code=404)
+            assert "action_id" not in request(path, create, token=device)
+            assert len(writes) == 2
+        srv.shutdown()
+    assert b"Private apple" not in (folder / "history.db").read_bytes()
+    del ENV["FAMILIAR_DEVICES_FILE"], ENV["FAMILIAR_CONNECTORS"]
+    print(
+        "PASS Notes TLS, preview, cancellation, replay, verification, conflicts, privacy and restart"
+    )
 
 
 def check_images(folder, base):
@@ -1192,6 +1330,8 @@ def check(folder, base, *, tls):
     del ENV["FAMILIAR_MODEL"]
     check_devices(folder, base, cid)
     check_images(folder, base)
+    if tls:
+        check_notes(folder, base)
     print(
         f"PASS ({'HTTPS' if tls else 'HTTP'}): auth, limits, retries, failure isolation, MCP/CLI/REST continuity, WAV, cold restore"
     )

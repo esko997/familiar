@@ -3,6 +3,7 @@ mod agents;
 mod client;
 mod live;
 mod mcp;
+mod notes;
 mod search;
 mod server;
 mod spoken;
@@ -70,6 +71,10 @@ enum Action {
     Dashboard,
     /// Read the current agent status and input requests.
     Agents,
+    /// Accept a specific unexpired proposal after reviewing its text.
+    Confirm { id: String },
+    /// Discard a specific proposal.
+    Cancel { id: String },
     /// Request a drawing. Use images or image to check progress.
     Draw {
         prompt: String,
@@ -113,6 +118,9 @@ pub struct Serve {
     /// Optional private JSON file with scoped bearer credentials.
     #[arg(long, env = "FAMILIAR_DEVICES_FILE")]
     devices_file: Option<PathBuf>,
+    /// Private integration directory. Each provider is separately opt-in.
+    #[arg(long, env = "FAMILIAR_CONNECTORS")]
+    connectors: Option<PathBuf>,
     /// Read-only signed CoreS3 firmware package. Omit to disable updates.
     #[arg(long, env = "FAMILIAR_CORES3_OTA")]
     cores3_ota: Option<PathBuf>,
@@ -162,6 +170,10 @@ pub struct Turn {
     turn_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     image_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    action_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    action_preview: Option<String>,
     text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sources: Vec<search::Source>,
@@ -255,6 +267,8 @@ async fn main() -> Result<()> {
         Dashboard => client.get("/v1/dashboard").await?,
         Status => client.get("/v1/status").await?,
         Draw { prompt, request_id } => client.draw(&prompt, request_id).await?,
+        Confirm { id } => client.decide(&id, true).await?,
+        Cancel { id } => client.decide(&id, false).await?,
         Images => client.get("/v1/images").await?,
         Image { id, output } => {
             let id = Uuid::parse_str(&id)?;

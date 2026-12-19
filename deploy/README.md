@@ -49,14 +49,14 @@ address. For HTTPS, generate the pair above in `$PWD/data` and add
 to the Podman run options.
 
 ```sh
-podman build -t localhost/familiar:0.11.0 .
+podman build -t localhost/familiar:0.12.0 .
 target/release/familiar init --token-file "$PWD/data/familiar.token"
 podman run --rm --cap-drop all --security-opt no-new-privileges \
   -p 127.0.0.1:8787:8787 -v "$PWD/data:/data:Z" \
   -e FAMILIAR_LLM_URL="$LLM_URL" \
   -e FAMILIAR_STT_URL=http://host.containers.internal:8881/v1 \
   -e FAMILIAR_TTS_URL=http://host.containers.internal:8880/v1 \
-  localhost/familiar:0.11.0
+  localhost/familiar:0.12.0
 ```
 
 ## Switchyard
@@ -85,7 +85,7 @@ the existing private database. Keep a copy of the registry before adding
 a version earlier than 0.11.0.
 
 The template ID is `familiar`. Each deployed instance needs a different ID.
-Revision 17 uses Familiar 0.11.0 and keeps the [optional web search](../README.md#web-search)
+Revision 18 uses Familiar 0.12.0 and keeps the [optional web search](../README.md#web-search)
 settings introduced in revision 6. Set `search-url` to a trusted SearXNG endpoint ending in
 `/search` with JSON enabled. Use `off` (the default) to disable it. Set
 `timezone` to the operator's IANA zone, default UTC. No inbound search port
@@ -151,13 +151,13 @@ Quadlet or Pod files.
    that data directory as described above.
 3. Check the SHA-256 against the actual copied file. Use absolute host paths
    for RELEASE_DIR and DATA_DIR. Use an unclaimed port and a specific private
-   address. The CLI below assumes a fresh placement with template revision 17
+   address. The CLI below assumes a fresh placement with template revision 18
    available and both speech providers on the target machine.
 
 ```sh
 switchyard spec validate - < deploy/switchyard.json
-switchyard template show familiar@17
-switchyard deploy plan --template familiar@17 --instance "$INSTANCE" \
+switchyard template show familiar@18
+switchyard deploy plan --template familiar@18 --instance "$INSTANCE" \
   --host "$HOST" --address http="$ADDRESS" --port http="$PORT" \
   --dataset release="$RELEASE_DIR" --dataset data="$DATA_DIR" \
   --param release-sha="$SHA" --param llm-url="$LLM_URL" \
@@ -221,3 +221,24 @@ For a verified Familiar instance, stop it through Switchyard, upgrade the
 stopped placement, then start it again. Expect a fenced placement to stay
 fenced through the upgrade. Leave unknown containers alone and investigate
 any unexpected ownership or data changes.
+
+### Switchyard Notes
+
+The template sets `FAMILIAR_CONNECTORS=/data/connectors`. For standalone
+deployments use `serve --connectors DIR`. Absence of `notes.origin` disables
+Notes. For a configured server keep these files in the private directory,
+owned by the service account. Use mode 0700 for directories and 0600 for
+files. Keep credentials out of parameters and release artifacts.
+
+* `notes.origin` holds the Switchyard HTTPS origin, including its port.
+* `notes-ca.pem` holds the trusted issuer's public certificate.
+* `notes.token` holds an independently enrolled read key with the
+  `notes_write` grant. Switchyard's grant includes full note editing and
+  deletion. Familiar exposes only creation and revision-checked appends.
+  Revoke the key when retiring the installation and renew before expiry.
+
+The owner has Notes access when configured. Add the `notes` scope only to
+trusted chat clients. Restart after changes. Confirm the client's status
+reports `notes`, then create and append to a scratch note. The dashboard
+and publisher cannot perform these actions. Restore a compatible registry
+before rolling back to a version that predates these scopes.

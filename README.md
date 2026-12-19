@@ -125,6 +125,44 @@ lists the latest 50 permitted threads with last-question previews.
 A dashboard credential cannot send messages, synthesize speech, publish
 status or retrieve firmware. Use a separate token for other clients.
 
+## Switchyard Notes
+
+With Notes enabled, hold the screen and ask one of the following.
+
+* “Please make a note on Switchyard capturing the idea of a solar-powered weather station.”
+* “Create a Switchyard note called LILAC saying check the boot log.”
+* “Append to the Switchyard note LILAC saying try a cold start.”
+
+Use “saying” to separate the title from the text. Check what the device
+heard, then tap **Confirm** on the last preview page or **Cancel**.
+Anyone holding the unlocked device can do this. The tap confirms intent,
+and the bearer token identifies the client. Neither identifies the speaker.
+
+The same flow works over REST, the CLI and MCP. A proposal does not write
+anything. Use the exact returned `action_id` within 60 seconds, after
+reviewing `action_preview`. The next proposal from that client invalidates
+the previous one. Cancelling, expiry, a restart or a consumed ID prevents
+later confirmation. HTTP 200 reports a decision, check `state` for the
+outcome. Only `saved` means Switchyard acknowledged the expected content.
+If the connection drops during a write, inspect Switchyard before asking
+again. The server never replays the write.
+
+```sh
+familiar ask 'Make a Switchyard note called Orchard saying Check the apple trees'
+familiar confirm "$ACTION_ID"  # or familiar cancel "$ACTION_ID"
+```
+
+The server recognizes explicit English commands before chat and search.
+A recognized proposal stays local to Familiar and its configured speech
+providers. Conversation history holds placeholders and a retry fingerprint
+if a key was supplied. The private action is excluded from model context.
+Unrecognized speech can still be treated as ordinary chat. Keep passwords
+and sensitive dictation out of the assistant. The full preview must fit
+in 420 UTF-8 bytes. Append uses a unique exact note title or ID and checks
+the original revision. Conflicts require a fresh review.
+
+See [deployment](deploy/README.md#switchyard-notes) for access and setup.
+
 ## Pictures
 
 Say **“Draw me a fox reading a book”** or **“Generate an image of a
@@ -190,6 +228,8 @@ daemon or open another port.
 | --- | --- | --- |
 | `familiar_status` | none | Reports the version, model, timezone and configured search and audio providers |
 | `familiar_dashboard` | none | Reads dashboard status and timing data with a dashboard token |
+| `familiar_confirm` | `action_id` | Apply a reviewed proposal after explicit user approval |
+| `familiar_cancel` | `action_id` | Discard one's own proposal |
 | `familiar_draw` | `prompt`, optional `request_id` | Queues an explicit drawing request and saves the exchange |
 | `familiar_images` | none | Lists permitted picture jobs without prompts |
 | `familiar_image` | `image_id` | Returns an MCP image block when ready, otherwise job metadata |
@@ -289,6 +329,7 @@ for a different device would give it that identity's context.
 | --- | --- |
 | `chat` | Own turns and follow-ups, audio, voice sockets and signed firmware |
 | `search` | Web lookup during chat, requires `chat` |
+| `notes` | Propose and confirm Switchyard note creation and append. Requires `chat` |
 | `images` | Draw, fetch own results by ID and preview the newest. Requires `chat`. Listing also requires `history` |
 | `history` | List and read this identity's stored conversations |
 | `agents` | Read the shared status view and ask about it in chat |
@@ -435,6 +476,8 @@ before commit, a retry can repeat inference.
 
 | Endpoint | Contract |
 | --- | --- |
+| POST /v1/actions/{id}/confirm | Empty JSON object. Apply the exact reviewed action once |
+| POST /v1/actions/{id}/cancel | Empty JSON object. Cancel a pending proposal |
 | POST /v1/images | JSON with `prompt` (up to 1024 bytes) and optional `request_id`. Returns 202 with a turn and `image_id` |
 | GET /v1/images | Up to 50 permitted recent jobs, newest first |
 | GET /v1/images/{id} | State, ID, owner and timestamps |

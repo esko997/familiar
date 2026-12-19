@@ -24,6 +24,11 @@ const char *notice = "";
 void tap();
 Mode mode = Mode::Setup;
 String message, queuedText;
+ActionTicket action{};
+String reviewText;
+ReviewButtons reviewButtons;
+size_t reviewStart = 0, reviewNext = 0;
+unsigned reviewSeconds = 0;
 bool configured = false, busy = false, verified = false, pendingPress = false;
 uint32_t entered = 0, lastFrame = 0, pressAt = 0, lastWifi = 0;
 bool buffering = false;
@@ -78,7 +83,7 @@ void sense(uint32_t now) {
   }
 }
 void submit(Job job, size_t bytes = 0, bool fastTest = false) {
-  Request request{job, chosen, bytes};
+  Request request{job, chosen, bytes, {}};
   if (fastTest)
     request.choice.quick = true;
   if (busy || !xQueueSend(requests, &request, 0))
@@ -95,6 +100,76 @@ void submit(Job job, size_t bytes = 0, bool fastTest = false) {
        : job == Job::Demo ? "Voice self-test"
                           : "One moment...");
 }
+void clearReview() {
+  action = {};
+  reviewText = "";
+  taps.clear();
+}
+
+void reviewPage(size_t start, bool newPage) {
+  reviewStart = start;
+  reviewSeconds = action.secondsLeft(millis());
+  reviewNext =
+      face.review(message, reviewStart, reviewSeconds,
+                  action.id[0] ? "REVIEW" : "TEST REVIEW", "Confirm", "Cancel");
+  if (newPage)
+    reviewButtons.reset(millis());
+}
+
+void openReview() {
+  taps.clear();
+  // Font2 lacks many Unicode glyphs. Keep unsupported symbols visible as
+  // code points so two distinct targets never appear identical by omission.
+  String visible;
+  const char *source = reviewText.c_str();
+  bool complete = source && *source;
+  while (complete && *source) {
+    char glyph[12];
+    source += reviewGlyph(source, glyph);
+    complete = visible.concat(glyph);
+  }
+  if (!complete) {
+    clearReview();
+    show(Mode::Happy, "Preview unavailable");
+    return;
+  }
+  show(Mode::Review, visible);
+  reviewText = "";
+  reviewPage(0, true);
+}
+
+void reviewChoice(ReviewButtons::Key key) {
+  const unsigned seconds = action.secondsLeft(millis());
+  if (!seconds) {
+    clearReview();
+    show(Mode::Happy, "Request expired");
+    return;
+  }
+  if (key == ReviewButtons::Key::None) {
+    if (seconds != reviewSeconds)
+      reviewPage(reviewStart, false);
+    return;
+  }
+  const bool confirm = key == ReviewButtons::Key::Primary;
+  if (confirm && reviewNext) {
+    reviewPage(reviewNext, true);
+    return;
+  }
+  Request request{confirm ? Job::Confirm : Job::Cancel, chosen, 0, action};
+  clearReview();
+  stopLatch.stop(false, millis());
+  if (!request.action.id[0]) {
+    show(Mode::Happy, confirm ? "Test confirmed" : "Test canceled");
+    return;
+  }
+  if (busy || !WiFi.isConnected() || !xQueueSend(requests, &request, 0)) {
+    show(Mode::Happy, "No request sent");
+    return;
+  }
+  busy = true;
+  show(Mode::Sending, confirm ? "Sending..." : "Canceling...");
+}
+
 void stopSpeaking(bool interrupted) {
   M5.Speaker.stop();
   M5.Speaker.end();
@@ -102,6 +177,10 @@ void stopSpeaking(bool interrupted) {
   prequeued = false;
   queuedText = "";
   meter = 0;
+  if (!interrupted && action.id[0]) {
+    openReview();
+    return;
+  }
   show(Mode::Happy, interrupted ? "Stopped" : "Another question?");
 }
 void openPicker() {
@@ -186,7 +265,7 @@ void pick(Pick action) {
       notice = "Offline";
       break;
     }
-    Request request{Job::Preview, draft, 0};
+    Request request{Job::Preview, draft, 0, {}};
     if (xQueueSend(requests, &request, 0)) {
       busy = previewPending = true;
       discardPreview = false;
@@ -253,8 +332,8 @@ bool menuTouch(int x, int y) {
     updateLine = "Connect power first";
     return true;
   }
-  Request request{installing ? Job::FirmwareInstall : Job::FirmwareCheck,
-                  chosen, 0};
+  Request request{
+      installing ? Job::FirmwareInstall : Job::FirmwareCheck, chosen, 0, {}};
   if (xQueueSend(requests, &request, 0)) {
     busy = true;
     updatePage = installing ? Page::Downloading : Page::Checking;
@@ -302,6 +381,12 @@ void handleUpdates() {
     busy = !update.done;
     if (stopLatch.discard(update.done))
       continue;
+    if (update.mode == Mode::Review) {
+      // Speech may still be queued. No controls until the whole reply ends.
+      action = update.action;
+      reviewText = update.message;
+      continue;
+    }
     if (update.mode == Mode::Transcribing) {
       // USB loopback reached the end of the simulated hold.
       releaseAt = capture.releaseMs.load();
@@ -329,8 +414,10 @@ void handleUpdates() {
     }
     if (update.mode == Mode::Ready)
       verified = true;
-    if (update.mode == Mode::Error)
+    if (update.mode == Mode::Error) {
+      clearReview();
       verified = false;
+    }
     if (mode == Mode::Speaking) {
       // Playback still owns the first buffer. Stash the next clip, or
       // finish the first normally if the second request failed.
@@ -353,6 +440,7 @@ void handleUpdates() {
         M5.Speaker.end();
         if (busy) {
           stopLatch.stop(true, millis());
+          clearReview();
           // Keep the full answer on screen if the first clip failed.
           continue;
         }
@@ -364,6 +452,9 @@ void handleUpdates() {
       face.picture(reinterpret_cast<const uint16_t *>(sound));
     show(update.mode, update.message);
   }
+  // Mute and text-only responses have no playback finish callback.
+  if (action.id[0] && !busy && ready())
+    openReview();
 }
 
 // Only an eligible physical press opens the mic. Until the hold is
@@ -397,7 +488,7 @@ void startListening() {
   buffering = false;
   if (liveCaptions.load()) {
     capture.start(checked * sizeof(int16_t));
-    Request request{Job::Stream, chosen, 0};
+    Request request{Job::Stream, chosen, 0, {}};
     busy = xQueueSend(requests, &request, 0) == pdTRUE;
   }
   show(Mode::Listening, "Release to ask");
@@ -527,7 +618,7 @@ void tap() {
   }
   if (canStop()) {
     stopLatch.stop(busy, millis());
-    taps.clear();
+    clearReview();
     pendingPress = false;
     if (mode == Mode::Speaking)
       stopSpeaking(true);
@@ -567,6 +658,11 @@ void briefing() {
 }
 void touch() {
   auto detail = M5.Touch.getDetail();
+  if (mode == Mode::Review) {
+    reviewChoice(reviewButtons.sample(millis(), detail.isPressed(),
+                                      detail.wasPressed(), detail.x, detail.y));
+    return;
+  }
   if (menu) {
     if (detail.wasPressed())
       menuTouch(detail.x, detail.y);
@@ -623,8 +719,8 @@ void touch() {
 }
 
 void connection() {
-  if (mode == Mode::Picture || pendingPress || menu || !configured || busy ||
-      mode == Mode::Speaking || mode == Mode::Listening)
+  if (mode == Mode::Review || mode == Mode::Picture || pendingPress || menu ||
+      !configured || busy || mode == Mode::Speaking || mode == Mode::Listening)
     return;
   if (mode == Mode::Error && taps.pending()) {
     // Leave the double-tap window open before starting a retry.
@@ -695,12 +791,37 @@ void command() {
     face.screenshot();
     return;
   }
+  if (mode == Mode::Review) {
+    // USB automation can exercise only the local fixture. Real requests
+    // require a fresh physical touch on the device.
+    if (action.id[0] || M5.Touch.getDetail().isPressed() ||
+        (strcmp(usb, "confirm") && strcmp(usb, "cancel"))) {
+      Serial.println("REJECTED");
+      return;
+    }
+    const uint32_t now = millis();
+    reviewButtons.sample(now, true, true, !strcmp(usb, "confirm") ? 230 : 70,
+                         205);
+    auto key = reviewButtons.sample(now, false, false, 0, 0);
+    reviewChoice(key);
+    Serial.println(key == ReviewButtons::Key::None ? "REJECTED" : "OK");
+    return;
+  }
   if (menu) {
     int x, y;
     if (sscanf(usb, "pick %d %d", &x, &y) == 2 && menuTouch(x, y)) {
       Serial.println("OK");
     } else
       Serial.println("REJECTED");
+    return;
+  }
+  if (!strcmp(usb, "review") && ready()) {
+    action = {};
+    action.received = millis();
+    reviewText = "Append to the LILAC note? Review this local sample. "
+                 "No note will be sent or saved.";
+    openReview();
+    Serial.println("OK");
     return;
   }
   if (!strcmp(usb, "settings") && ready()) {
@@ -850,6 +971,11 @@ void loop() {
   connection();
   serialInput();
   uint32_t now = millis();
+  if (mode == Mode::Review) {
+    idle.activity(now);
+    delay(5);
+    return;
+  }
   if (mode == Mode::Picture) {
     if (now - entered < 60000) {
       delay(8);
