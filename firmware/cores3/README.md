@@ -8,8 +8,8 @@ model calls and speech.
 
 ## Use it
 
-1. Wait for **READY**. Hold the companion until
-   **MIC ON** appears. Speak, then lift your finger. Recording stops
+1. Wait for **READY**. Press the companion and start speaking. Keep your
+   finger down until you finish, then lift it to ask. Recording stops
    automatically at 15 seconds.
 2. Watch the transcript while Familiar thinks. The board shows a short
    passage of the reply and speaks it. **Tap once** when **TAP TO STOP**
@@ -45,9 +45,13 @@ and active responses keep the display awake.
 
 The board keeps its active conversation ID in RAM. Restart to start a new
 thread. A client with the same identity and history scope can read those exchanges.
-The microphone is active only during a physical hold. The camera is unused.
-With live captions enabled, microphone audio travels to Familiar during the
-hold over authenticated WSS. The companion nods when new words appear.
+A press on the companion starts buffering locally in RAM (**MIC ON LOCAL**).
+A release before the 200 ms hold is confirmed discards those samples on the
+board. This applies to both taps of a double tap. The microphone stays off
+in Settings, during playback and while idle. The camera is unused.
+
+Once the press becomes a hold, the recording includes the opening audio.
+With live captions enabled, the board streams it to Familiar over authenticated WSS. The companion nods when new words appear.
 Captions are provisional. Only the transcript returned after release can
 start a turn. The board keeps the recording in RAM until then and falls back
 to uploading it as a WAV if streaming fails or is unavailable.
@@ -85,8 +89,10 @@ This strip was rendered from the firmware drawing code on a desktop.
 The actual display shows one pose at a time with controls and text.
 
 On a server advertising Fast speech, tap **Character voice** at the top
-center to switch to **Fast voice**. It uses the same Piper voice for every
-companion. Tap again for each character's own voice. **Preview** plays a short
+center to switch to **Fast voice**. Orbit uses Lessac, Moss uses Alba, Ember
+uses Ryan, Vesper uses Alan and Pip uses Joe. If a Fast voice is missing,
+the board uses Lessac. Tap again to return to the original Character voices.
+**Preview** plays a short
 introduction through the speech service. Tap Preview again to stop.
 The microphone stays off and previews create no conversation entries.
 

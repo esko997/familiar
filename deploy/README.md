@@ -49,14 +49,14 @@ address. For HTTPS, generate the pair above in `$PWD/data` and add
 to the Podman run options.
 
 ```sh
-podman build -t localhost/familiar:0.9.2 .
+podman build -t localhost/familiar:0.9.3 .
 target/release/familiar init --token-file "$PWD/data/familiar.token"
 podman run --rm --cap-drop all --security-opt no-new-privileges \
   -p 127.0.0.1:8787:8787 -v "$PWD/data:/data:Z" \
   -e FAMILIAR_LLM_URL="$LLM_URL" \
   -e FAMILIAR_STT_URL=http://host.containers.internal:8881/v1 \
   -e FAMILIAR_TTS_URL=http://host.containers.internal:8880/v1 \
-  localhost/familiar:0.9.2
+  localhost/familiar:0.9.3
 ```
 
 ## Switchyard
@@ -69,7 +69,7 @@ runs as root in a rootless user namespace, maps to the operator account and
 drops all Linux capabilities.
 
 The template ID is `familiar`. Each deployed instance needs a different ID.
-Revision 13 uses Familiar 0.9.2 and keeps the [optional web search](../README.md#web-search)
+Revision 14 uses Familiar 0.9.3 and keeps the [optional web search](../README.md#web-search)
 settings introduced in revision 6. Set `search-url` to a trusted SearXNG endpoint ending in
 `/search` with JSON enabled. Use `off` (the default) to disable it. Set
 `timezone` to the operator's IANA zone, default UTC. No inbound search port
@@ -85,7 +85,7 @@ ownership. Restore an isolated pre-upgrade backup before using an older
 binary, and reconcile newer turns separately. After a move, update the
 Side2 daemon's HTTPS target and trust file if needed.
 
-Revision 13 requests the shared DRM render node `/dev/dri/renderD128`. Check
+Revision 14 requests the shared DRM render node `/dev/dri/renderD128`. Check
 its identity and Switchyard device grant for each target. The optional
 [speech bundle](../speech/README.md) lives in the read-only release directory.
 Set `speech-sha` to the SHA-256 of its manifest. Startup verifies that hash
@@ -97,7 +97,9 @@ static. For a host without a GPU, register a separate template with the
 the manifest if you keep the CPU caption and Fast voice workers.
 
 Firmware and server 0.8 and later support [one socket per spoken turn](../README.md#streaming-voice-turns).
-Deploy the server first. Keep the existing speech bundle and provider URLs.
+Deploy the server first. For 0.9.3, stage the new speech bundle alongside
+the previous one and update `speech-sha` to enable Small English Q8 and all
+five Fast voices. Keep the provider URLs for fallback and Character voices.
 After a restart allow the decoder to warm up and verify HTTPS readiness
 before sending voice traffic. The TCP port alone can be ready first.
 
@@ -126,13 +128,13 @@ Quadlet or Pod files.
    that data directory as described above.
 3. Check the SHA-256 against the actual copied file. Use absolute host paths
    for RELEASE_DIR and DATA_DIR. Use an unclaimed port and a specific private
-   address. The CLI below assumes a fresh placement with template revision 13
+   address. The CLI below assumes a fresh placement with template revision 14
    available and both speech providers on the target machine.
 
 ```sh
 switchyard spec validate - < deploy/switchyard.json
-switchyard template show familiar@13
-switchyard deploy plan --template familiar@13 --instance "$INSTANCE" \
+switchyard template show familiar@14
+switchyard deploy plan --template familiar@14 --instance "$INSTANCE" \
   --host "$HOST" --address http="$ADDRESS" --port http="$PORT" \
   --dataset release="$RELEASE_DIR" --dataset data="$DATA_DIR" \
   --param release-sha="$SHA" --param llm-url="$LLM_URL" \

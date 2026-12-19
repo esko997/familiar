@@ -1,4 +1,4 @@
-// A single warm, local Distil-Whisper decoder. Frames are length-prefixed,
+// A single warm, local English Whisper decoder. Frames are length-prefixed,
 // little-endian 16 kHz mono PCM in, UTF-8 out. No audio or text on disk.
 #include "whisper.h"
 #include "ggml-backend.h"

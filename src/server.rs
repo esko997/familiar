@@ -152,8 +152,8 @@ async fn briefing(State(app): State<Shared>) -> Json<Value> {
 async fn status(State(app): State<Shared>, Extension(client): Extension<Identity>) -> Json<Value> {
     let c = &app.upstream.config;
     let mut voices = crate::upstream::VOICES.to_vec();
-    if app.upstream.quick.is_some() {
-        voices.push(crate::live::QUICK)
+    if let Some(piper) = &app.upstream.quick {
+        voices.extend_from_slice(&piper.voices);
     }
     Json(
         json!({"name":"Familiar","voice_choices":voices,"live_captions":app.captions.is_some(),"voice_dialog":app.captions.is_some() && c.stt.is_some() && c.tts.is_some(),"quick_voice":app.upstream.quick.is_some(),"version":env!("CARGO_PKG_VERSION"),"model":c.model,
@@ -307,7 +307,11 @@ struct Voice {
 
 fn check_voice(app: &App, voice: &str) -> Result<()> {
     if !crate::upstream::VOICES.contains(&voice)
-        && !(voice == crate::live::QUICK && app.upstream.quick.is_some())
+        && !app
+            .upstream
+            .quick
+            .as_ref()
+            .is_some_and(|piper| piper.voices.contains(&voice))
     {
         return Err(Failure::BadInput);
     }
@@ -471,9 +475,8 @@ pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
             "Incomplete speech directory"
         );
         let captions = crate::live::Worker::new(&root, "listen");
-        let quick = crate::live::Worker::new(&root, "piper");
+        let quick = crate::live::Piper::new(&root).await;
         captions.preload().await;
-        quick.preload().await;
         let decoder = if root.join("gpu/worker").is_file() {
             let decoder = crate::live::Worker::new(&root, "gpu");
             // Compile Vulkan kernels once before the first real hold.

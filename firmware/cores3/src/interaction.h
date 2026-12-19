@@ -3,6 +3,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
+// The hold must still be down when confirmed. A late release event alone
+// never grants the worker access to microphone audio.
+enum class PressAction { Buffer, Tap, Hold };
+inline PressAction pressAction(uint32_t elapsed, bool down) {
+  if (!down)
+    return PressAction::Tap;
+  return elapsed < 200 ? PressAction::Buffer : PressAction::Hold;
+}
+
 // Cancel on the UI thread. Only the worker touches its socket. Its final
 // event releases the shared audio buffer for the next turn.
 class StopLatch {

@@ -75,13 +75,13 @@ static int listen_pcm(void) {
   return 0;
 }
 
-static int say(void) {
+static int say(const char *model) {
   SherpaOnnxOfflineTtsConfig cfg = {0};
   cfg.model.num_threads = 2;
   cfg.model.provider = "cpu";
   cfg.max_num_sentences = 1;
 
-  cfg.model.vits.model = "en_US-lessac-medium.onnx";
+  cfg.model.vits.model = model;
   cfg.model.vits.tokens = "tokens.txt";
   cfg.model.vits.data_dir = "espeak-ng-data";
   const SherpaOnnxOfflineTts *tts = SherpaOnnxCreateOfflineTts(&cfg);
@@ -123,6 +123,8 @@ int main(int argc, char **argv) {
   if (!strcmp(argv[1], "listen"))
     return listen_pcm();
   if (!strcmp(argv[1], "piper"))
-    return say();
+    return say("en_US-lessac-medium.onnx");
+  if (!strcmp(argv[1], "voice"))
+    return say("voice.onnx");
   return 2;
 }

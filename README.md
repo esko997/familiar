@@ -47,8 +47,10 @@ familiar transcribe greeting.wav
 The optional `--voice` applies to one WAV. Run `familiar status` to see
 `voice_choices`. For Kokoro, the five presets are Orbit (`af_heart`),
 Moss (`bf_emma`), Ember (`am_puck`), Vesper (`bm_fable`) and Pip (`am_fenrir`).
-The optional [speech bundle](speech/README.md) adds a shared Fast voice
-(`piper_lessac`), live captions and optional GPU transcription. Omit the flag
+The optional [speech bundle](speech/README.md) adds five Fast voices,
+live captions and optional GPU transcription with Whisper Small English Q8.
+Use `piper_lessac`, `piper_alba`, `piper_ryan`, `piper_alan` or `piper_joe`
+when advertised. Omit the flag
 to use the configured server default. The speech provider must support the
 chosen voice.
 

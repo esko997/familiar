@@ -32,7 +32,7 @@ fn configure_generation(body: &mut Value) {
 pub struct Providers {
     pub config: Serve,
     pub decoder: Option<crate::live::Worker>,
-    pub quick: Option<crate::live::Worker>,
+    pub quick: Option<crate::live::Piper>,
     pub client: Client,
     pub search_url: Option<reqwest::Url>,
     pub zone: jiff::tz::TimeZone,
@@ -239,9 +239,9 @@ impl Providers {
         if text.trim().is_empty() || text.len() > 2048 {
             return Err(Failure::BadInput);
         }
-        if voice == Some(crate::live::QUICK) {
+        if let Some(id) = voice.filter(|id| id.starts_with("piper_")) {
             let quick = self.quick.as_ref().ok_or(Failure::Unavailable)?;
-            return quick.speak(text).await;
+            return quick.speak(id, text).await;
         }
         if voice.is_some_and(|v| !VOICES.contains(&v)) {
             return Err(Failure::BadInput);

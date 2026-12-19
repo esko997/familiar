@@ -9,8 +9,8 @@ struct Capture {
   std::atomic<size_t> complete{0};
   std::atomic<uint32_t> releaseMs{0}, finalMs{0}, firstMs{0};
   std::atomic<bool> released{false};
-  void start() {
-    complete.store(0);
+  void start(size_t readyBytes = 0) {
+    complete.store(readyBytes);
     released.store(false);
   }
   void finish(size_t bytes) {

@@ -7,8 +7,8 @@ The bundle lives on the server. No models go on the device.
 | Worker | Input | Result |
 | --- | --- | --- |
 | Sherpa-ONNX Zipformer | Live 16 kHz mono PCM | Provisional captions while the button is held |
-| whisper.cpp with Vulkan | A completed CoreS3 recording | Distil-Whisper small.en final transcript |
-| Sherpa-ONNX Piper | Text with voice ID `piper_lessac` | 22,050 Hz mono speech |
+| whisper.cpp with Vulkan | A completed CoreS3 recording | Whisper Small English Q8 final transcript |
+| Sherpa-ONNX Piper | Text with an installed Fast voice ID | 22,050 Hz mono speech |
 
 Keep the regular transcription and speech URLs configured. The optional
 decoder accepts the board's exact PCM WAV layout, including uploads from
@@ -17,6 +17,26 @@ configured transcription endpoint. Only completed utterances go to the
 final decoder. Captions can miss words, including negation. The listening
 socket has no access to conversation history or search. See the
 [protocol](../README.md#live-listening).
+
+## Fast voices
+
+| Companion | Voice ID |
+| --- | --- |
+| Orbit | `piper_lessac` |
+| Moss | `piper_alba` |
+| Ember | `piper_ryan` |
+| Vesper | `piper_alan` |
+| Pip | `piper_joe` |
+
+Only the current Piper model stays warm. The first request after switching
+voices includes model loading. Use the complete bundle for all five voices.
+Older bundles with just the original `piper` directory still support Lessac.
+Each extra voice needs its own `voice.onnx`, `tokens.txt` and `espeak-ng-data`
+under its voice ID plus the updated helper. Keep each model card with its files.
+
+The Vulkan worker loads `gpu/distil.bin` for compatibility with existing
+installations. The 0.9.3 build puts full Small English Q8 in that slot.
+Keep the previous bundle and its manifest digest for rollback.
 
 ## Build
 
@@ -49,10 +69,10 @@ bash "$SRC/bundle-radv.sh" bundle/gpu
 
 The scripts use [Sherpa-ONNX](https://github.com/k2-fsa/sherpa-onnx),
 [whisper.cpp](https://github.com/ggml-org/whisper.cpp),
-[Distil-Whisper small.en](https://huggingface.co/distil-whisper/distil-small.en)
+[Whisper Small English Q8](https://huggingface.co/ggerganov/whisper.cpp/blob/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.en-q8_0.bin)
 and [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers).
-Review the respective licenses and the Lessac voice model card before use
-or redistribution. Keep downloads and binaries outside version control.
+Review the respective licenses and each voice model card before use or
+redistribution. The Ryan card lists a noncommercial dataset license. Keep downloads and binaries outside version control.
 
 ## Install and test
 

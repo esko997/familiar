@@ -31,6 +31,19 @@ cp lib/{libonnxruntime,libsherpa-onnx-c-api}.so bundle/lib/
 cp -L /usr/lib/x86_64-linux-gnu/libstdc++.so.6 bundle/lib/
 cp "$voice"/{MODEL_CARD,en_US-lessac-medium.onnx,tokens.txt} bundle/piper/
 cp -R "$voice/espeak-ng-data" bundle/piper/
+# Each voice ships with its own phonemes, eSpeak data and model card.
+add_voice() {
+    local archive="vits-piper-$1-medium" dest="bundle/piper_$2"
+    fetch "$archive.tar.bz2" "$release/tts-models/$archive.tar.bz2" "$3"
+    tar xf "$archive.tar.bz2"
+    mkdir "$dest"
+    cp "$archive/$1-medium.onnx" "$dest/voice.onnx"
+    cp -R "$archive"/{MODEL_CARD,tokens.txt,espeak-ng-data} "$dest/"
+}
+add_voice en_GB-alba alba fcd45962906933eec4431d3688f7d74aaac8713c87c6717f91fd3b23463aa1a1
+add_voice en_US-ryan ryan c546af78b6395b4e7c4ce1ed899438b64426a362f5d4ec5fecd090ded9ad7505
+add_voice en_GB-alan alan a48d4017da0f77668b27bed63fe6e04dd64c6397e1fadad4f460efb0ef7c9012
+add_voice en_US-joe joe 261b903a1fb2ce621e2b5b14233cd41223c3b9f9590f896c11daee4df22d9bd3
 cp "$zip/tokens.txt" bundle/listen/
 for model in encoder decoder joiner; do
     cp "$zip/$model"-*.int8.onnx "bundle/listen/$model.onnx"
@@ -42,8 +55,8 @@ if [[ "$mode" == vulkan ]]; then
         7ab15dc88022d2425ad94dcffd8abbf1b6d7018089b4e48d6b40780738e0b445
     fetch vkh.tgz https://codeload.github.com/KhronosGroup/Vulkan-Headers/tar.gz/refs/tags/v1.4.321 \
         7c1874f9186d9e7d5245e279cdccaa77a66ed8f52871b428630aeb771dc7623c
-    fetch distil.bin https://huggingface.co/distil-whisper/distil-small.en/resolve/main/ggml-distil-small.en.bin \
-        7691eb11167ab7aaf6b3e05d8266f2fd9ad89c550e433f86ac266ebdee6c970a
+    fetch ggml-small.en-q8_0.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.en-q8_0.bin \
+        67a179f608ea6114bd3fdb9060e762b588a3fb3bd00c4387971be4d177958067
     mkdir whisper headers
     tar xf src.tgz -C whisper --strip-components=1
     tar xf vkh.tgz -C headers --strip-components=1
@@ -54,5 +67,6 @@ if [[ "$mode" == vulkan ]]; then
         -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF
     cmake --build whisper/build --target whisper-cli -j4
     bash "$src/build-worker.sh" whisper bundle/gpu
-    cp distil.bin bundle/gpu/
+    # Preserve the model slot used by existing Vulkan workers.
+    cp ggml-small.en-q8_0.bin bundle/gpu/distil.bin
 fi

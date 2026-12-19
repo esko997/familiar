@@ -26,6 +26,7 @@ Mode mode = Mode::Setup;
 String message, queuedText;
 bool configured = false, busy = false, verified = false, pendingPress = false;
 uint32_t entered = 0, lastFrame = 0, pressAt = 0, lastWifi = 0;
+bool buffering = false;
 size_t samples = 0, checked = 0;
 int peak = 0;
 float meter = 0;
@@ -145,7 +146,7 @@ void pick(Pick action) {
     updateLine = ota::enabled() ? "Check for updates" : "USB setup required";
     break;
   case Pick::Speed:
-    if (quickVoice.load())
+    if (fastVoices.load())
       draft.quick = !draft.quick;
     notice = "";
     break;
@@ -359,19 +360,37 @@ void handleUpdates() {
   }
 }
 
+// Only an eligible physical press opens the mic. Until the hold is
+// confirmed, no worker is queued and these samples belong to the UI.
+void beginBuffer() {
+  samples = checked = peak = 0;
+  meter = 0;
+  buffering = ready() && verified && WiFi.isConnected() && M5.Mic.begin();
+}
+void discardBuffer() {
+  if (!buffering)
+    return;
+  // end() stops the recorder and clears queued writes. Waiting for their
+  // audio would delay the second tap and collect extra samples after release.
+  M5.Mic.end();
+  memset(sound + audio::header, 0, samples * sizeof(int16_t));
+  samples = checked = peak = 0;
+  meter = 0;
+  buffering = false;
+}
 void startListening() {
   if (!WiFi.isConnected() || !verified) {
+    discardBuffer();
     show(Mode::Error, "Tap to reconnect");
     return;
   }
-  samples = checked = peak = 0;
-  meter = 0;
-  if (!M5.Mic.begin()) {
+  if (!buffering) {
     show(Mode::Error, "Mic unavailable");
     return;
   }
+  buffering = false;
   if (liveCaptions.load()) {
-    capture.start();
+    capture.start(checked * sizeof(int16_t));
     Request request{Job::Stream, chosen, 0};
     busy = xQueueSend(requests, &request, 0) == pdTRUE;
   }
@@ -419,18 +438,24 @@ void recordFrame() {
   if (complete > checked) {
     int level = audio::level(pcm + checked, complete - checked);
     checked = complete;
-    if (busy)
+    if (!buffering && busy)
       capture.complete.store(complete * 2);
     peak = std::max(peak, level);
     meter = std::min(1.f, sqrtf(level / 9500.f));
   }
-  if (samples >= audio::limit || millis() - entered >= 15000) {
-    stopListening();
+  if (samples >= audio::limit || millis() - pressAt >= 15000) {
+    if (buffering)
+      discardBuffer();
+    else
+      stopListening();
     return;
   }
   if (queued < 2) {
     if (!M5.Mic.record(pcm + samples, audio::frame, audio::sampleRate)) {
-      stopListening(true);
+      if (buffering)
+        discardBuffer();
+      else
+        stopListening(true);
       return;
     }
     samples += audio::frame;
@@ -512,7 +537,7 @@ void tap() {
 }
 bool showEnvelope(uint32_t now) {
   uint32_t at = attentionAt.load();
-  return !panelOff && ready() && !busy && !menu && verified &&
+  return !panelOff && !pendingPress && ready() && !busy && !menu && verified &&
          WiFi.isConnected() && agentsRead.load() && at && now - at < 24000;
 }
 void briefing() {
@@ -527,7 +552,7 @@ void touch() {
       menuTouch(detail.x, detail.y);
     return;
   }
-  if (detail.wasPressed()) {
+  if (!pendingPress && detail.wasPressed()) {
     if (stopLatch.swallow(millis()))
       return;
     if (envelopeDrawn && showEnvelope(millis()) && detail.x >= 230 &&
@@ -538,19 +563,29 @@ void touch() {
     if ((ready() || mode == Mode::Error) && !busy) {
       pendingPress = true;
       pressAt = millis();
+      beginBuffer();
     } else
       tap();
   }
   if (pendingPress) {
-    if (!detail.isPressed()) {
-      pendingPress = false;
+    auto action = pressAction(millis() - pressAt, detail.isPressed());
+    if (action == PressAction::Buffer) {
+      if (buffering)
+        recordFrame();
+      return;
+    }
+    pendingPress = false;
+    if (action == PressAction::Tap) {
+      discardBuffer();
       shortTap();
-    } else if (millis() - pressAt >= 200) {
-      pendingPress = false;
-      taps.clear();
-      if (ready() && !busy)
-        startListening();
-      else if (mode == Mode::Error)
+      return;
+    }
+    taps.clear();
+    if (ready() && !busy)
+      startListening();
+    else {
+      discardBuffer();
+      if (mode == Mode::Error)
         tap();
     }
   }
@@ -563,12 +598,12 @@ void touch() {
 }
 
 void connection() {
-  if (menu || !configured || busy || mode == Mode::Speaking ||
+  if (pendingPress || menu || !configured || busy || mode == Mode::Speaking ||
       mode == Mode::Listening)
     return;
   if (mode == Mode::Error && taps.pending()) {
     // Leave the double-tap window open before starting a retry.
-    if (!pendingPress && !taps.waiting(millis())) {
+    if (!taps.waiting(millis())) {
       taps.clear();
       reconnect();
     }
@@ -599,7 +634,7 @@ void command() {
         "current=%u level=%u preview=%d "
         "ota=%d page=%u slot=%s pending=%d imu=%d screen=%d battery=%d "
         "usb=%d fast=%d final_ms=%u first_ms=%u power_save=%d device=%d "
-        "agents=%d envelope=%d\n",
+        "agents=%d envelope=%d voice=%s\n",
         FAMILIAR_VERSION, int(M5.getBoard()), label(mode),
         int(WiFi.isConnected()), verified, int(M5.Mic.isEnabled()),
         int(M5.Speaker.isEnabled()), int(M5.Touch.isEnabled()),
@@ -611,7 +646,12 @@ void command() {
         ota::pending(), M5.Imu.isEnabled(), !panelOff, battery.percent,
         battery.usb, chosen.quick, unsigned(capture.finalMs.load()),
         unsigned(capture.firstMs.load()), int(WiFi.getSleep()),
-        scopedDevice.load(), agentsRead.load(), showEnvelope(millis()));
+        scopedDevice.load(), agentsRead.load(), showEnvelope(millis()),
+        resolveProfile(menu ? draft : chosen, fastVoices.load()).id);
+    return;
+  }
+  if (pendingPress) {
+    Serial.println("BUSY");
     return;
   }
   if (panelOff)
@@ -790,10 +830,10 @@ void loop() {
       if (updatePage != ota::Page::Closed)
         face.firmware(updatePage, updateLine);
       else {
-        auto &profile = profiles[draft.index];
-        face.picker(draft.index, draft.volume, profile.name,
-                    draft.quick && quickVoice.load() ? "Piper" : profile.voice,
-                    notice, draft.quick, quickVoice.load());
+        auto available = fastVoices.load();
+        auto profile = resolveProfile(draft, available);
+        face.picker(draft.index, draft.volume, profile.name, profile.voice,
+                    notice, draft.quick, available);
       }
     }
     delay(2);
@@ -828,7 +868,7 @@ void loop() {
     lastPoll = now;
     xTaskNotifyGive(attentionWorker);
   }
-  if (now - lastBattery >= 10000 && mode != Mode::Listening) {
+  if (now - lastBattery >= 10000 && !buffering && mode != Mode::Listening) {
     lastBattery = now;
     battery.update(M5.Power.getBatteryLevel(), M5.Power.getVBUSVoltage());
   }
@@ -837,7 +877,7 @@ void loop() {
     envelopeDrawn = showEnvelope(now);
     face.render(mode, now - entered, message, meter,
                 verified && WiFi.isConnected(), chosen.index, canStop(),
-                battery, envelopeDrawn);
+                battery, envelopeDrawn, buffering);
     // Reaching the loop with a provisioned board and a drawn frame is a
     // local health check. A Wi-Fi or service outage must not cause rollback.
     if (ota::pending())

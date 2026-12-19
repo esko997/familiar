@@ -254,7 +254,7 @@ void Companion::caption(const String &text, uint32_t age) {
 }
 void Companion::render(Mode mode, uint32_t age, const String &text, float level,
                        bool online, uint8_t index, bool canStop,
-                       const Battery &battery, bool envelope) {
+                       const Battery &battery, bool envelope, bool buffering) {
   float t = millis() * .001f;
   uint32_t since = millis() - heardAt;
   nod = mode == Mode::Listening && heardAt && since < 390
@@ -292,7 +292,9 @@ void Companion::render(Mode mode, uint32_t age, const String &text, float level,
   image.setTextDatum(middle_right);
   image.setTextColor(rgb(live ? gold : 0xc3d3ed));
   String info = canStop ? "TAP TO STOP" : "MIC OFF";
-  if (live)
+  if (buffering)
+    info = "MIC ON  LOCAL";
+  else if (live)
     info = "MIC ON  " + String(age / 1000) + " / 15s";
   if (envelope) {
     image.fillRoundRect(244, 4, 37, 23, 4, rgb(gold));

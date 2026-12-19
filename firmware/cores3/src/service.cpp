@@ -13,7 +13,8 @@ uint8_t *sound = nullptr;
 audio::Clip clip;
 StopLatch stopLatch;
 Capture capture;
-std::atomic<bool> liveCaptions{false}, quickVoice{false};
+std::atomic<bool> liveCaptions{false};
+std::atomic<uint8_t> fastVoices{0};
 QueueHandle_t requests, updates;
 std::atomic<bool> scopedDevice{false}, agentsRead{false};
 std::atomic<uint32_t> attentionAt{0};
@@ -319,13 +320,19 @@ void process(Request req) {
     fastVoice = doc["spoken_turns"] | false;
     voiceDialog = doc["voice_dialog"] | false;
     liveCaptions.store(doc["live_captions"] | false);
-    quickVoice.store(doc["quick_voice"] | false);
+    uint8_t available = 0;
+    if (doc["quick_voice"] | false) {
+      available = 1;
+      for (JsonVariant voice : doc["voice_choices"].as<JsonArray>())
+        for (size_t i = 1; i < profileCount; ++i)
+          if (voice == profiles[i].fastId)
+            available |= 1u << i;
+    }
+    fastVoices.store(available);
     sendUpdate(Mode::Ready, "Hold to talk", true);
     return;
   }
-  auto profile = profiles[req.choice.index];
-  if (req.choice.quick && quickVoice.load())
-    profile.id = "piper_lessac";
+  auto profile = resolveProfile(req.choice, fastVoices.load());
   if (req.job == Job::Preview) {
     if (speak(profile.preview, profile))
       sendUpdate(Mode::Speaking, profile.preview, true);

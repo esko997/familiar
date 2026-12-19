@@ -517,22 +517,45 @@ def check_listen(base, folder):
     helper = speech / "helper"
     helper.write_text("""#!/usr/bin/env python3
 import sys
+from pathlib import Path
 while size := sys.stdin.buffer.read(4):
     frame = sys.stdin.buffer.read(int.from_bytes(size, 'little'))
-    result = b'SEARCH NOW' if sys.argv[1]=='listen' else bytes(128)
+    if sys.argv[1] == 'listen':
+        result = b'SEARCH NOW'
+    elif sys.argv[1] == 'voice':
+        result = Path('voice.onnx').read_bytes().ljust(128, b' ')
+    else:
+        assert sys.argv[1] == 'piper' and Path.cwd().name == 'piper'
+        result = bytes(128)
     sys.stdout.buffer.write(len(result).to_bytes(4,'little') + result)
     sys.stdout.buffer.flush()
 """)
     helper.chmod(0o700)
     ENV["FAMILIAR_SPEECH_DIR"] = str(speech)
+    (speech / "piper_joe").mkdir()
     with daemon(base, folder):
+        voices = request("/v1/status")["voice_choices"]
+        assert voices[-1] == "piper_lessac" and "piper_joe" not in voices
+        request("/v1/audio/speech", {"text": "Hi", "voice": "piper_joe"}, code=400)
+    extras = ["piper_alba", "piper_ryan", "piper_alan", "piper_joe"]
+    for voice in extras:
+        directory = speech / voice
+        (directory / "espeak-ng-data").mkdir(parents=True)
+        (directory / "tokens.txt").touch()
+        (directory / "voice.onnx").write_bytes(voice.encode())
+    with daemon(base, folder):
+        assert request("/v1/status")["voice_choices"] == voices + extras
+        for voice in [*extras, extras[0]]:
+            audio = request("/v1/audio/speech", {"text": "Hi", "voice": voice})
+            assert audio[44:].startswith(voice.encode())
+        request("/v1/audio/speech", {"text": "Hi", "voice": "piper_../gpu"}, code=400)
         status = request("/v1/status")
         assert (
             status["live_captions"] and status["quick_voice"] and status["voice_dialog"]
         )
         response = request("/v1/audio/speech", {"text": "Hi", "voice": "piper_lessac"})
         with wave.open(io.BytesIO(response)) as wav:
-            assert wav.getframerate() == 22050
+            assert wav.getframerate() == 22050 and wav.readframes(1) == bytes(2)
         request("/v1/audio/listen", token=False, code=401)
         url = urllib.parse.urlsplit(ENV["FAMILIAR_URL"])
         token = Path(ENV["FAMILIAR_TOKEN_FILE"]).read_text().strip()
@@ -622,17 +645,21 @@ while size := sys.stdin.buffer.read(4):
         turns = request("/v1/conversations/" + answer["conversation_id"])["turns"]
         assert len(turns) == 1 and turns[0]["user"] == "mock voice"
         total = len(Stub.calls)
-        with listen("dialog") as (send, read):
-            send({"voice": "piper_lessac", "request_id": "dialog-fixture"})
-            assert json.loads(read()[1:]) == answer
-            for line in [Stub.intro, Stub.tail.strip()]:
-                assert json.loads(read()[1:]) == {
-                    "text": line,
-                    "rate": 22050,
-                    "bytes": 128,
-                }
-                assert read() == bytes(128)
-            assert read() == "D"
+        for voice, pcm in [
+            ("piper_lessac", bytes(128)),
+            ("piper_joe", b"piper_joe".ljust(128, b" ")),
+        ]:
+            with listen("dialog") as (send, read):
+                send({"voice": voice, "request_id": "dialog-fixture"})
+                assert json.loads(read()[1:]) == answer
+                for line in [Stub.intro, Stub.tail.strip()]:
+                    assert json.loads(read()[1:]) == {
+                        "text": line,
+                        "rate": 22050,
+                        "bytes": 128,
+                    }
+                    assert read() == pcm
+                assert read() == "D"
         with listen("dialog") as (send, read):
             send({"voice": "unrecognized"})
             assert read() == "E"

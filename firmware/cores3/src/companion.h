@@ -42,7 +42,7 @@ public:
   }
   void render(Mode mode, uint32_t age, const String &message, float level,
               bool online, uint8_t index, bool canStop, const Battery &battery,
-              bool envelope);
+              bool envelope, bool buffering);
   void picker(uint8_t index, uint8_t volume, const char *name,
               const char *voice, const char *notice, bool quick,
               bool available);

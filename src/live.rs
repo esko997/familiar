@@ -14,7 +14,47 @@ use tokio::{
     time::timeout,
 };
 
-pub const QUICK: &str = "piper_lessac";
+const DEFAULT: &str = "piper_lessac";
+const EXTRA: [&str; 4] = ["piper_alba", "piper_ryan", "piper_alan", "piper_joe"];
+
+// Keep one Piper model warm, even if several clients switch companions.
+// Only static, installed IDs can select a worker directory.
+pub struct Piper {
+    pub voices: Vec<&'static str>,
+    current: Mutex<Worker>,
+}
+impl Piper {
+    pub async fn new(root: &Path) -> Self {
+        let mut voices = vec![DEFAULT];
+        for id in EXTRA {
+            let dir = root.join(id);
+            if dir.join("voice.onnx").is_file()
+                && dir.join("tokens.txt").is_file()
+                && dir.join("espeak-ng-data").is_dir()
+            {
+                voices.push(id);
+            }
+        }
+        let worker = Worker::new(root, DEFAULT);
+        worker.preload().await;
+        Self {
+            voices,
+            current: Mutex::new(worker),
+        }
+    }
+    pub async fn speak(&self, voice: &str, text: &str) -> Result<Vec<u8>> {
+        let &id = self
+            .voices
+            .iter()
+            .find(|&&v| v == voice)
+            .ok_or(Failure::BadInput)?;
+        let mut worker = self.current.lock().await;
+        if worker.mode != id {
+            *worker = Worker::new(&worker.directory, id);
+        }
+        worker.speak(text).await
+    }
+}
 
 pub struct Worker {
     directory: PathBuf,
@@ -30,7 +70,13 @@ impl Worker {
         }
     }
     fn start(&self) -> Result<Child> {
-        let cwd = self.directory.join(self.mode);
+        // Legacy bundles use the original "piper" command and directory.
+        let (directory, mode) = match self.mode {
+            DEFAULT => ("piper", "piper"),
+            id if EXTRA.contains(&id) => (id, "voice"),
+            mode => (mode, mode),
+        };
+        let cwd = self.directory.join(directory);
         let mut command = if self.mode == "gpu" {
             let mut cmd = Command::new(cwd.join("lib/ld-linux-x86-64.so.2"));
             cmd.arg("--library-path")
@@ -41,7 +87,7 @@ impl Worker {
             cmd
         } else {
             let mut cmd = Command::new(self.directory.join("helper"));
-            cmd.arg(self.mode);
+            cmd.arg(mode);
             cmd
         };
         command
@@ -75,7 +121,7 @@ impl Worker {
         *self.idle.lock().await = Some(child);
         Ok(text.trim().to_owned())
     }
-    pub async fn speak(&self, text: &str) -> Result<Vec<u8>> {
+    async fn speak(&self, text: &str) -> Result<Vec<u8>> {
         let mut child = self.acquire().await?;
         let data = timeout(
             Duration::from_secs(12),

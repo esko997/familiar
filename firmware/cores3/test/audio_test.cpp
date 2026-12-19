@@ -108,7 +108,15 @@ int main(int argc, char **argv) {
   assert(!batch.append(4) && batch.append(2) && batch.take() == 8194);
   assert(!batch.begin(24000, 4, 24580));
   assert(batch.begin(24000, 2, 24580) && batch.append(2) && batch.take() == 2);
+  assert(pressAction(0, true) == PressAction::Buffer);
+  assert(pressAction(199, true) == PressAction::Buffer);
+  assert(pressAction(199, false) == PressAction::Tap);
+  assert(pressAction(200, false) == PressAction::Tap);
+  assert(pressAction(200, true) == PressAction::Hold);
   Capture capture;
+  capture.start(4 * audio::frame * sizeof(int16_t));
+  assert(capture.complete.load() == 5120 && !capture.released.load());
+  capture.finish(0);
   capture.start();
   assert(!capture.complete.load() && !capture.released.load());
   capture.finish(5120);
@@ -122,6 +130,20 @@ int main(int argc, char **argv) {
     assert(encoded[i + 8] == key[i % 4]);
   assert(wire::frame(encoded, 1, (const uint8_t *)"end", 3, key) == 9);
   assert(encoded[0] == 129 && encoded[1] == 131 && (encoded[6] ^ 1) == 'e');
+  Choice fast;
+  for (uint8_t i = 0; i < profileCount; ++i) {
+    fast.index = i;
+    fast.quick = false;
+    assert(!strcmp(resolveProfile(fast, 255).id, profiles[i].id));
+    fast.quick = true;
+    assert(!strcmp(resolveProfile(fast, 0).id, profiles[i].id));
+    assert(!strcmp(resolveProfile(fast, 1).id, "piper_lessac"));
+    auto resolved = resolveProfile(fast, 1 | (1 << i));
+    assert(!strcmp(resolved.name, profiles[i].name));
+    assert(!strcmp(resolved.id, profiles[i].fastId));
+    for (uint8_t j = 0; j < i; ++j)
+      assert(strcmp(resolved.id, profiles[j].fastId));
+  }
   Choice choice;
   assert(choice.index == 0 && choice.volume == 5 && choice.gain() == 104);
   choice.step(-1);
