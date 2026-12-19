@@ -294,6 +294,7 @@ def mcp_check(first, expected_png=None):
                 "familiar_ask",
                 "familiar_confirm",
                 "familiar_receipt",
+                "familiar_recent",
                 "familiar_cancel",
                 "familiar_draw",
                 "familiar_image",

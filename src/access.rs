@@ -17,6 +17,7 @@ pub enum Scope {
     Images,
     Notes,
     Dispatch,
+    Memory,
 }
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,9 +27,14 @@ pub struct Identity {
     #[serde(default)]
     pub history_for: Vec<String>,
     #[serde(default)]
+    pub link_owner: bool,
+    #[serde(default)]
     pub images_for: Vec<String>,
 }
 impl Identity {
+    pub fn group(&self) -> &str {
+        if self.link_owner { "owner" } else { &self.id }
+    }
     pub fn can(&self, scope: Scope) -> bool {
         self.scopes.contains(&scope)
     }
@@ -48,8 +54,12 @@ impl Access {
             token: owner,
             identity: Identity {
                 id: "owner".into(),
-                scopes: [Chat, Search, History, Agents, Images, Notes, Dispatch].into(),
+                scopes: [
+                    Chat, Search, History, Agents, Images, Notes, Dispatch, Memory,
+                ]
+                .into(),
                 history_for: vec![],
+                link_owner: false,
                 images_for: vec![],
             },
         }];
@@ -72,6 +82,11 @@ impl Access {
                             || client.scopes.len() == 1)
                         && ((client.history_for.is_empty() && client.images_for.is_empty())
                             || client.can(Dashboard))
+                        && (!client.link_owner
+                            || (client.can(Memory)
+                                && client.can(Agents)
+                                && !entries.iter().any(|e| e.identity.link_owner)))
+                        && (!client.can(Memory) || client.can(Chat))
                         && (!client.can(Dispatch) || client.can(Chat))
                         && (!client.can(Notes) || client.can(Chat))
                         && (!client.can(Images) || client.can(Chat))
@@ -103,6 +118,19 @@ impl Access {
             }
         }
         Ok(Self(entries))
+    }
+    pub fn partner(&self, client: &Identity) -> Option<&str> {
+        if client.link_owner {
+            return Some("owner");
+        }
+        if client.id == "owner" {
+            self.0
+                .iter()
+                .find(|e| e.identity.link_owner)
+                .map(|e| e.identity.id.as_str())
+        } else {
+            None
+        }
     }
     pub fn identify(&self, token: &str) -> Option<Identity> {
         let mut found = None;

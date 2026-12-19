@@ -5,7 +5,7 @@ use tokio_tungstenite::tungstenite::protocol::Role;
 fn config() -> Value {
     json!({
         "url":"wss://hub.test/v2","host":"hub","peers":{"lab":"peer-f0af"},
-        "defaults":{"lab":{"space":"misc","tab":"esp32-stuff","profile":"review"}}
+        "defaults":{"lab":{"space":"orchid","tab":"tools-lab","profile":"review"}}
     })
 }
 
@@ -19,7 +19,7 @@ fn exact_host_routes_and_defaults() {
     assert_eq!(r.names["hub"], "hub");
     assert_eq!(r.names["lab"], "peer-f0af");
     assert_eq!(r.names["peer-f0af"], "peer-f0af");
-    assert_eq!(r.defaults["peer-f0af"].tab, "esp32-stuff");
+    assert_eq!(r.defaults["peer-f0af"].tab, "tools-lab");
     assert!(!r.defaults.contains_key("hub"));
     for peers in [
         json!({"HUB":"peer-f0af"}),
@@ -39,8 +39,8 @@ fn exact_host_routes_and_defaults() {
 pub(super) fn snapshot() -> Value {
     json!({
         "host":"peer-f0af","daemon_id":"22","epoch":"80","cursor":"0",
-        "spaces":[{"space_id":"5","name":"misc","active_tab_id":"9"}],
-        "tabs":[{"space_id":"5","tab_id":"9","title":"esp32-stuff","cwd":"/private"}],
+        "spaces":[{"space_id":"5","name":"orchid","active_tab_id":"9"}],
+        "tabs":[{"space_id":"5","tab_id":"9","title":"tools-lab","cwd":"/private"}],
         "profiles":[{"profile_id":"review","space_ids":["5"],"label":"Review","argv":["private"]}],
         "sessions":[{"space_id":"5","tab_id":"9","session_id":"18446744073709551615",
             "session_ref":"80.1","name":"review","alive":true,"state":"idle",

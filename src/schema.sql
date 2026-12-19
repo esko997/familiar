@@ -40,3 +40,9 @@ CREATE TABLE IF NOT EXISTS private_turns (
     turn_id TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
     digest BLOB NOT NULL
 );
+
+-- Transient context is re-authorized and selected on each request.
+CREATE TABLE IF NOT EXISTS handoffs (
+    turn_id TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
+    source TEXT NOT NULL REFERENCES turns(id) ON DELETE CASCADE
+);

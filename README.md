@@ -259,6 +259,7 @@ cargo test --locked -j 4 -- --test-threads=1
 cargo build --locked --release -j 4
 python3 tests/smoke.py target/release/familiar
 python3 tests/dispatch.py target/release/familiar
+python3 tests/continuity.py target/release/familiar
 ```
 
 For optional browser checks, install Playwright for Python and Chromium,
@@ -331,6 +332,7 @@ for a different device would give it that identity's context.
 | --- | --- |
 | `chat` | Own turns and follow-ups, audio, voice sockets and signed firmware |
 | `search` | Web lookup during chat, requires `chat` |
+| `memory` | Read and review changes to saved projects. Requires `chat` |
 | `dispatch` | Request, approve and reconcile scoped Side2 actions. Requires `chat` |
 | `notes` | Propose and confirm Switchyard note creation and append. Requires `chat` |
 | `images` | Draw, fetch own results by ID and preview the newest. Requires `chat`. Listing also requires `history` |
@@ -467,7 +469,9 @@ No Side2 input or attention flags are changed.
 
 Enable the narrower protocol by setting `"use_agent_api":true` and a
 `peers` map in `observer.json` and replacing its token with one granting
-`agent:observe` and, for peers, `fleet:route`. The observer uses
+`agent:observe` and, for peers, `fleet:route`. Alternatively, omit `peers` and set
+`"discover_peers":true` to refresh the connected, supported host list every
+90 seconds from the authenticated welcome. The observer uses
 `agent.snapshot` and `agent.watch` on the configured hub and peers. It
 does not fall back to legacy reads. A reset or change of session or round
 interrupts the corresponding watch. Where Side2 reports a round outcome,
@@ -500,6 +504,12 @@ Example dispatch configuration with one optional host alias and defaults
 }
 ```
 
+For a fixed destination add `"restrict":{"space_id":"3","tab_id":"8"}` to
+the matching defaults entry. A restricted launch requires the configured
+profile, exact labels and IDs. For existing agents, include `session_id`
+as a decimal string and `name` in the same restriction. Apply corresponding
+grants in Side2 and omit routes you do not need.
+
 Try “Start a new agent shell under the Orchid Tools tab on lab,
 investigating the build”, “Dispatch an agent on lab to check the build”,
 “Message agent session 42 on lab saying Please run the tests”, or
@@ -508,7 +518,7 @@ Without a named host, requests target only the configured hub. A missing
 or ambiguous target requires a new request.
 
 Use the same review and confirm flow as Notes. Confirming a launch with
-a task authorizes one message to that exact new session if it is ready.
+a task authorizes one message to that exact new session if it becomes ready within a short check.
 If only the launch succeeds, send a separate message when ready.
 `submitted` reports local submission only. With an uncertain result check
 `familiar receipt ID`, `familiar_receipt` or `GET /v1/actions/{id}/receipt`
@@ -516,6 +526,44 @@ before taking further action. Receipt lookup never submits the task again.
 Familiar stores request IDs and delivery status without storing task text.
 An agent runs with the local capabilities of its configured profile.
 Enable `dispatch` only on clients you trust to initiate that work.
+
+## Project memory and continuity
+
+A project can have one short memory and one handoff. Each linked group
+can have 16 projects. Use up to 32 UTF-8 bytes for the project name and
+320 for each entry. Read them back by name.
+
+* “Remember for project Orchid that the seedlings need water.”
+* “Save a handoff for Orchid saying Check the new timer.”
+* “List my saved projects.” “Read the handoff for Orchid.”
+* “What do you remember about Orchid?”
+* “Append the Orchid handoff to the Switchyard note Garden.”
+* “Forget project Orchid.”
+
+Each write shows a preview and needs confirmation. Replacement checks the
+version that was reviewed. The append flow copies the handoff into a new
+Switchyard review, requiring both `memory` and `notes`. The text stays out
+of normal chat history and model prompts. Saved entries live in the server
+database until replaced or forgotten. Deleting an entry leaves any note
+already exported to Switchyard intact.
+
+For optional continuity set `"link_owner":true` on one trusted device's
+identity in the private registry. That identity requires `chat`, `agents`
+and `memory`. The linked device and owner share the owner's projects and
+watch inbox, including dismissals. While linked, any previous independent
+notebook and watch inbox on the device are hidden. Confirmations, action
+receipts, gallery permissions and full histories remain separate.
+
+Anyone using the linked speaker can recall the pair's 12 latest text
+exchanges from the last 24 hours, including agent updates. Images and
+private actions are excluded. Use `familiar recent`, `familiar_recent` or
+`GET /v1/recent` for the newest exchanges first. Try “What were we talking
+about?” for a reminder. “Continue our last conversation” prefers the
+other device's latest chat. Ask the follow-up in the returned conversation.
+Familiar looks up at most six earlier exchanges from that thread for the
+next few turns. Only exchanges still shared at each request can be reused.
+Removing the link and restarting disables that lookup. Replies already
+saved to a client's own conversation remain there.
 
 ## Web search
 

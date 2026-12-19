@@ -4,6 +4,7 @@ mod client;
 mod dispatch;
 mod live;
 mod mcp;
+mod memory;
 mod notes;
 mod observer;
 mod search;
@@ -76,6 +77,8 @@ enum Action {
     Agents,
     /// List fresh agent labels, hosts, tabs and states from Side2.
     Sessions,
+    /// Read recent exchanges shared by the linked pair.
+    Recent,
     /// Watch a named working agent until its state changes.
     Watch { target: String },
     /// List your watches and pending notices.
@@ -282,6 +285,7 @@ async fn main() -> Result<()> {
         Watches => client.get("/v1/watches").await?,
         Ack { id } => client.remove_watch(&id, true).await?,
         Unwatch { id } => client.remove_watch(&id, false).await?,
+        Recent => client.get("/v1/recent").await?,
         Sessions => client.get("/v1/agents/sessions").await?,
         Agents => client.get("/v1/agents").await?,
         Dashboard => client.get("/v1/dashboard").await?,

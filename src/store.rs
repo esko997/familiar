@@ -49,6 +49,7 @@ pub enum Kind {
     Chat,
     Image,
     Private,
+    Resume(String),
 }
 
 fn fingerprint(text: &str) -> Vec<u8> {
@@ -123,7 +124,7 @@ pub async fn create(
 ) -> Result<Turn> {
     let image = matches!(kind, Kind::Image);
     // Save only placeholders and a retry fingerprint for private interactions.
-    let private = matches!(kind, Kind::Private);
+    let private = matches!(kind, Kind::Private | Kind::Resume(_));
     let starts = ask.conversation_id.is_none();
     let thread = ask
         .conversation_id
@@ -159,6 +160,13 @@ pub async fn create(
             } else {
                 vec![]
             })
+            .execute(&mut *tx)
+            .await?;
+    }
+    if let Kind::Resume(source) = kind {
+        sqlx::query("INSERT INTO handoffs(turn_id,source) VALUES (?,?)")
+            .bind(&id)
+            .bind(source)
             .execute(&mut *tx)
             .await?;
     }

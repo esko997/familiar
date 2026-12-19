@@ -293,6 +293,33 @@ fn select(
             )
         }
     };
+    if let Some(d) = default
+        && let Some(rule) = &d.restrict
+    {
+        if place.space != d.space
+            || place.tab != d.tab
+            || place.space_id != rule.space_id
+            || place.tab_id != rule.tab_id
+        {
+            return Err(Problem::Place);
+        }
+        match &target {
+            Target::Launch { profile, .. }
+                if d.profile.as_ref() != Some(profile) || rule.session_id.is_some() =>
+            {
+                return Err(Problem::Profile);
+            }
+            Target::Message {
+                session_id, name, ..
+            } if intent.existing()
+                && (rule.session_id.as_ref() != Some(session_id)
+                    || rule.name.as_ref() != Some(name)) =>
+            {
+                return Err(Problem::Agent);
+            }
+            _ => {}
+        }
+    }
     let draft = Draft {
         host: snapshot.host.clone(),
         epoch: snapshot.epoch.clone(),

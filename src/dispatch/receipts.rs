@@ -217,8 +217,46 @@ fn same_launch(snapshot: &Snapshot, draft: &Draft, r: &api::Receipt) -> bool {
                 && s.space_id == draft.place.space_id
                 && s.tab_id == draft.place.tab_id
                 && s.owned
+                && s.round_id.is_none()
                 && ready(s)
         })
+}
+
+/// The harness can take a moment to display its initial prompt. Re-read
+/// metadata only. Never wait through an active task or permission request.
+async fn await_ready(api: &Client, draft: &Draft, receipt: &api::Receipt) -> bool {
+    let check = async {
+        for attempt in 0..=6 {
+            if attempt > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await
+            }
+            let Ok(view) = api.snapshot(&draft.host).await else {
+                return false;
+            };
+            if same_launch(&view, draft, receipt) {
+                return true;
+            }
+            if view.epoch != draft.epoch
+                || view.sessions.iter().any(|s| {
+                    Some(&s.session_id) == receipt.session_id.as_ref()
+                        && (Some(&s.session_ref) != receipt.session_ref.as_ref()
+                            || !s.owned
+                            || !s.alive
+                            || s.needs_input
+                            || s.space_id != draft.place.space_id
+                            || s.tab_id != draft.place.tab_id
+                            || s.round_id.is_some()
+                            || !matches!(s.state.as_str(), "idle" | "unknown"))
+                })
+            {
+                return false;
+            }
+        }
+        false
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(4), check)
+        .await
+        .unwrap_or(false)
 }
 
 async fn complete(
@@ -287,9 +325,8 @@ pub async fn execute(
             let send = if draft.text().is_some()
                 && let Ok(r) = &reply
                 && matches_receipt(&record, r)
-                && let Ok(snapshot) = api.snapshot(&draft.host).await
             {
-                same_launch(&snapshot, draft, r)
+                await_ready(api, draft, r).await
             } else {
                 false
             };

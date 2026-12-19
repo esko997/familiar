@@ -61,6 +61,7 @@ fn explicit_commands_with_exact_destinations() {
         space: "orchid".into(),
         tab: "tools-lab".into(),
         profile: Some("review".into()),
+        restrict: None,
     };
     let draft = select(&sample, parse(launch).unwrap(), Some(&defaults)).unwrap();
     assert_eq!(draft.text(), Some("check the status of $FOOBAR."));
@@ -137,4 +138,22 @@ fn ownership_and_profile_grants_are_independent() {
     ));
     let msg = MESSAGE.replace("Message agent", "Message existing agent");
     assert!(select(&s, parse(&msg).unwrap(), None).unwrap().existing());
+}
+
+#[test]
+fn configured_launch_destination_is_enforced_even_when_a_tab_was_named() {
+    let mut d = Destination {
+        space: "orchid".into(),
+        tab: "tools-lab".into(),
+        profile: Some("review".into()),
+        restrict: Some(api::Restriction {
+            space_id: "3".into(),
+            tab_id: "8".into(),
+            name: None,
+            session_id: None,
+        }),
+    };
+    assert!(select(&sample(), parse(LAUNCH).unwrap(), Some(&d)).is_ok());
+    d.restrict.as_mut().unwrap().tab_id = "9".into();
+    assert!(select(&sample(), parse(LAUNCH).unwrap(), Some(&d)).is_err());
 }

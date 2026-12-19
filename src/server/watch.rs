@@ -62,11 +62,11 @@ pub(super) async fn spoken(app: &App, client: &Identity, input: Ask, target: &st
     }
     let data = if target.is_empty() {
         inbox(app)?
-            .list(&client.id)
+            .list(client.group())
             .await
             .map_err(|_| Failure::Database)?
     } else {
-        register(app, &client.id, target).await?
+        register(app, client.group(), target).await?
     };
     store::create(
         &app.db,
@@ -85,7 +85,7 @@ pub(super) async fn create(
     Extension(client): Extension<Identity>,
     Json(r): Json<Request>,
 ) -> Result<Json<Value>> {
-    Ok(Json(register(&app, &client.id, &r.target).await?))
+    Ok(Json(register(&app, client.group(), &r.target).await?))
 }
 pub(super) async fn list(
     State(app): State<Shared>,
@@ -93,7 +93,7 @@ pub(super) async fn list(
 ) -> Result<Json<Value>> {
     Ok(Json(
         inbox(&app)?
-            .list(&client.id)
+            .list(client.group())
             .await
             .map_err(|_| Failure::Database)?,
     ))
@@ -114,7 +114,7 @@ pub(super) async fn ack(
     Json(_): Json<Decision>,
 ) -> Result<Json<Value>> {
     if !inbox(&app)?
-        .ack(&client.id, &id)
+        .ack(client.group(), &id)
         .await
         .map_err(|_| Failure::Database)?
     {
@@ -129,7 +129,7 @@ pub(super) async fn cancel(
     Json(_): Json<Decision>,
 ) -> Result<Json<Value>> {
     if !inbox(&app)?
-        .cancel(&client.id, &id)
+        .cancel(client.group(), &id)
         .await
         .map_err(|_| Failure::Database)?
     {

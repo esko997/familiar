@@ -112,6 +112,8 @@ impl Observer {
             #[serde(default)]
             use_agent_api: bool,
             peers: Option<serde_json::Value>,
+            #[serde(default)]
+            discover_peers: bool,
         }
         let c: Config = serde_json::from_slice(&fs::read(config)?)?;
         if c.use_agent_api {
@@ -120,7 +122,7 @@ impl Observer {
                 .transpose();
         }
         ensure!(
-            c.peers.is_none(),
+            !c.discover_peers && c.peers.is_none(),
             "explicit peer routes require the Side2 agent API"
         );
         Self::start(

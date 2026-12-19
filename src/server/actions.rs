@@ -2,7 +2,7 @@
 //! before any outbound work. No timer, reconnect or replay initiates a write.
 use super::{Failure, Identity, Result, Scope, Shared};
 use crate::{
-    Ask, Turn, dispatch,
+    Ask, Turn, dispatch, memory,
     notes::{self, Intent, Notes},
     observer::agent_api::Client,
     store,
@@ -23,23 +23,27 @@ use std::{
 const TTL: Duration = Duration::from_secs(60);
 enum Draft {
     Note(notes::Draft),
+    Memory(Box<memory::Draft>),
     Dispatch(Box<dispatch::Draft>),
 }
 impl Draft {
     fn review(&self) -> String {
         match self {
+            Self::Memory(d) => d.review(),
             Self::Note(d) => d.review(),
             Self::Dispatch(d) => d.review(),
         }
     }
     fn summary(&self) -> String {
         match self {
+            Self::Memory(d) => d.summary(),
             Self::Note(d) => d.summary(),
             Self::Dispatch(d) => d.summary(),
         }
     }
     fn scope(&self) -> Scope {
         match self {
+            Self::Memory(_) => Scope::Memory,
             Self::Note(_) => Scope::Notes,
             Self::Dispatch(_) => Scope::Dispatch,
         }
@@ -155,6 +159,41 @@ pub(super) async fn propose(
         .map_err(|e| e.message());
     review(app, client, input, draft).await
 }
+pub(super) async fn memory(
+    app: &super::App,
+    client: &Identity,
+    input: Ask,
+    intent: memory::Intent,
+) -> Result<Turn> {
+    if !client.can(Scope::Memory) {
+        return Err(Failure::Forbidden);
+    }
+    let outcome = memory::prepare(&app.db, client.group(), intent).await;
+    match outcome {
+        Ok(memory::Prepared::Read(text)) => {
+            store::create(
+                &app.db,
+                &client.id,
+                false,
+                input,
+                text,
+                vec![],
+                store::Kind::Private,
+            )
+            .await
+        }
+        Ok(memory::Prepared::Append(intent)) => propose(app, client, input, intent).await,
+        other => {
+            app.actions.pending.lock().unwrap().remove(&client.id);
+            let draft = match other {
+                Ok(memory::Prepared::Write(d)) => Ok(Draft::Memory(Box::new(d))),
+                Err(err) => Err(err.message()),
+                _ => unreachable!(),
+            };
+            review(app, client, input, draft).await
+        }
+    }
+}
 pub(super) async fn dispatch(
     app: &super::App,
     client: &Identity,
@@ -218,6 +257,12 @@ pub(super) async fn confirm(
         return Err(Failure::Forbidden);
     }
     let outcome = match p.draft {
+        Draft::Memory(draft) => {
+            match memory::execute(&app.db, client.group(), &client.id, &draft).await {
+                Ok(data) => data,
+                Err(e) => json!({"state":"failed","text":e.message()}),
+            }
+        }
         Draft::Note(note) => {
             let notes = app.actions.notes.as_ref().ok_or(Failure::Unavailable)?;
             match notes.execute(&note, &id).await {

@@ -53,6 +53,17 @@ pub struct Destination {
     pub space: String,
     pub tab: String,
     pub profile: Option<String>,
+    /// Bind actions to these IDs as well as the displayed labels.
+    pub restrict: Option<Restriction>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Restriction {
+    pub space_id: String,
+    pub tab_id: String,
+    pub session_id: Option<String>,
+    pub name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -61,6 +72,8 @@ struct Config {
     host: String,
     #[serde(default)]
     peers: HashMap<String, String>,
+    #[serde(default)]
+    discover_peers: bool,
     #[serde(default)]
     defaults: HashMap<String, Destination>,
 }
@@ -90,6 +103,16 @@ impl Routes {
         }
         let mut defaults = HashMap::new();
         for (alias, d) in config.defaults {
+            if let Some(r) = &d.restrict {
+                ensure!(
+                    id(&r.space_id)
+                        && id(&r.tab_id)
+                        && r.session_id.as_deref().is_none_or(id)
+                        && r.name.as_deref().is_none_or(label)
+                        && r.name.is_some() == r.session_id.is_some(),
+                    "invalid Side2 restriction"
+                );
+            }
             let Some(host) = names.get(&alias.to_ascii_lowercase()) else {
                 anyhow::bail!("unknown default Side2 host")
             };
@@ -128,6 +151,7 @@ pub struct Client {
     endpoint: Endpoint,
     routes: Routes,
     read_only: bool,
+    discover_peers: bool,
 }
 
 impl Client {
@@ -166,7 +190,12 @@ impl Client {
             &root.join(format!("{name}-ca.pem")),
             &config.host,
         )?;
+        ensure!(
+            !config.discover_peers || (read_only && config.peers.is_empty()),
+            "peer discovery requires a read-only observer with no fixed peers"
+        );
         Ok(Some(Self {
+            discover_peers: config.discover_peers,
             endpoint,
             routes: Routes::new(config)?,
             read_only,
@@ -324,7 +353,7 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
 async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
     socket: &mut WebSocketStream<S>,
     hub: &str,
-) -> Result<(), Problem> {
+) -> Result<Value, Problem> {
     let welcome = timeout(Duration::from_secs(3), protocol::receive(socket))
         .await
         .ok()
@@ -341,7 +370,7 @@ async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
         return Err(Problem::Unsupported);
     }
 
-    Ok(())
+    Ok(welcome)
 }
 
 async fn rpc<S: AsyncRead + AsyncWrite + Unpin>(

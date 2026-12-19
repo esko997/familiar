@@ -36,8 +36,18 @@ impl Client {
             let mut retry = 1;
             loop {
                 let started = Instant::now();
-                if let Ok(socket) = self.endpoint.connect().await {
-                    let _ = follow(socket, self.host(), &mut peers, &updates).await;
+                if let Ok(socket) = self.endpoint.connect().await
+                    && follow(
+                        socket,
+                        self.host(),
+                        &mut peers,
+                        &updates,
+                        self.discover_peers,
+                    )
+                    .await
+                    .is_ok()
+                {
+                    continue;
                 }
                 updates.send_replace(None);
                 if started.elapsed() >= TTL {
@@ -267,13 +277,51 @@ impl Peer {
     }
 }
 
+fn refresh_routes(
+    peers: &mut Vec<Peer>,
+    hub: &str,
+    hello: &serde_json::Value,
+) -> Result<(), Problem> {
+    let items = hello["agent_hosts"]
+        .as_array()
+        .filter(|a| a.len() <= 64)
+        .ok_or(Problem::Invalid)?;
+    let mut fresh = BTreeSet::new();
+    for row in items {
+        if row["connected"] == true && row["supported"] == true {
+            let name = row["host"]
+                .as_str()
+                .filter(|s| protocol::peer_id(s))
+                .ok_or(Problem::Invalid)?;
+            if !fresh.insert(name) {
+                return Err(Problem::Invalid);
+            }
+        }
+    }
+    if !fresh.contains(hub) {
+        return Err(Problem::Denied);
+    }
+    peers.retain(|p| fresh.contains(&p.host.as_str()));
+    for host in fresh {
+        if !peers.iter().any(|p| p.host == host) {
+            peers.push(Peer::new(host))
+        }
+    }
+    Ok(())
+}
+
 async fn follow<S: AsyncRead + AsyncWrite + Unpin>(
     mut socket: WebSocketStream<S>,
     hub: &str,
-    peers: &mut [Peer],
+    peers: &mut Vec<Peer>,
     updates: &Updates,
+    discover: bool,
 ) -> Result<(), Problem> {
-    handshake(&mut socket, hub).await?;
+    let hello = handshake(&mut socket, hub).await?;
+    if discover {
+        refresh_routes(peers, hub, &hello)?
+    }
+    let refresh_deadline = Instant::now() + Duration::from_secs(90);
     for peer in &mut *peers {
         peer.resync = true;
     }
@@ -317,6 +365,11 @@ async fn follow<S: AsyncRead + AsyncWrite + Unpin>(
         })
         .await
         .map_err(|_| Problem::Unavailable)??;
+        // Discovery is published in welcome only. Reconnect periodically,
+        // retaining each peer's consumed cursor across successful refreshes.
+        if discover && Instant::now() >= refresh_deadline {
+            return Ok(());
+        }
     }
 }
 
@@ -325,6 +378,24 @@ mod tests {
     use super::super::tests::{Socket, snapshot, sockets, write};
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn discovery_keeps_only_connected_capable_peers_and_retains_cursors() {
+        let mut peers = vec![Peer::new("hub"), Peer::new("lab")];
+        peers[1].after = Some(9);
+        let v = json!({"agent_hosts":[
+            {"host":"hub","connected":true,"supported":true},
+            {"host":"lab","connected":true,"supported":true},
+            {"host":"old","connected":true,"supported":false},
+            {"host":"gone","connected":false,"supported":true},
+            {"host":"new","connected":true,"supported":true}
+        ]});
+        refresh_routes(&mut peers, "hub", &v).unwrap();
+        assert_eq!(peers.len(), 3);
+        assert_eq!(peers[1].after, Some(9));
+        assert_eq!(peers[2].host, "new");
+        assert!(refresh_routes(&mut peers, "unexpected", &v).is_err());
+    }
 
     async fn answer(ws: &mut Socket, after: Option<&str>, value: Value) {
         let req = protocol::receive(ws).await.unwrap();
