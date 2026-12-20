@@ -10,7 +10,9 @@ model calls and speech.
 
 1. Wait for **READY**. Press the companion and start speaking. Keep your
    finger down until you finish, then lift it to ask. Recording stops
-   automatically at 15 seconds.
+   automatically after 60 seconds, even if you keep holding. Pauses are
+   fine. The timer includes the opening audio from the initial touch.
+   Use server 0.19.2 or later for full-length streaming.
 2. Watch the transcript while Familiar thinks. The board shows a short
    passage of the reply and speaks it. **Tap once** when **TAP TO STOP**
    appears to cancel while waiting or interrupt playback. Extra taps within

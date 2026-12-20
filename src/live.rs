@@ -14,6 +14,15 @@ use tokio::{
     time::timeout,
 };
 
+const MIN_PCM: usize = 10_666;
+const PCM_PER_SECOND: usize = 16_000 * 2;
+const HOLD_SECONDS: usize = 60;
+const MAX_PCM: usize = PCM_PER_SECOND * HOLD_SECONDS;
+// Allow 40 ms microphone frames, plus a bounded number of control frames.
+const MAX_FRAMES: usize = HOLD_SECONDS * 25 + 100;
+pub const MAX_TRANSCRIPT: usize = 4096;
+pub const CAPTURE_TIMEOUT: Duration = Duration::from_secs(HOLD_SECONDS as u64 + 15);
+
 const DEFAULT: &str = "piper_lessac";
 const EXTRA: [&str; 4] = ["piper_alba", "piper_ryan", "piper_alan", "piper_joe"];
 
@@ -114,7 +123,10 @@ impl Worker {
     }
     pub async fn recognize(&self, pcm: &[u8]) -> Result<String> {
         let mut child = self.acquire().await?;
-        let data = timeout(Duration::from_secs(3), packet(&mut child, pcm, 4096))
+        // Preserve the quick fallback for short recordings. A full minute
+        // may require several decoder windows.
+        let budget = Duration::from_secs(3 * pcm.len().div_ceil(15 * PCM_PER_SECOND) as u64);
+        let data = timeout(budget, packet(&mut child, pcm, MAX_TRANSCRIPT))
             .await
             .map_err(|_| Failure::Timeout)??;
         let text = String::from_utf8(data).map_err(|_| Failure::Upstream)?;
@@ -176,7 +188,7 @@ pub(crate) fn wave(pcm: &[u8], rate: u32) -> Vec<u8> {
 // General WAV uploads still go through the configured transcription service.
 pub fn board_pcm(wav: &[u8]) -> Option<&[u8]> {
     let data = wav.get(44..)?;
-    if !(10666..=480000).contains(&data.len()) || !data.len().is_multiple_of(2) {
+    if !(MIN_PCM..=MAX_PCM).contains(&data.len()) || !data.len().is_multiple_of(2) {
         return None;
     }
     let mut expected = wave(&[], 16000);
@@ -190,16 +202,16 @@ pub async fn capture(socket: &mut WebSocket, worker: &Worker) -> Result<Vec<u8>>
     let mut mic = worker.acquire().await?;
     let mut pcm = Vec::new();
     let mut last = String::new();
-    for _ in 0..=400 {
+    for _ in 0..=MAX_FRAMES {
         match socket.recv().await {
             Some(Ok(Message::Binary(data)))
                 if data.len() >= 2
                     && data.len() <= 8192
                     && data.len() % 2 == 0
-                    && pcm.len() + data.len() <= 480000 =>
+                    && pcm.len() + data.len() <= MAX_PCM =>
             {
                 pcm.extend_from_slice(&data);
-                let result = packet(&mut mic, &data, 2048).await?;
+                let result = packet(&mut mic, &data, MAX_TRANSCRIPT).await?;
                 let partial = String::from_utf8(result)
                     .map_err(|_| Failure::Upstream)?
                     .trim()
@@ -212,9 +224,9 @@ pub async fn capture(socket: &mut WebSocket, worker: &Worker) -> Result<Vec<u8>>
                     last = partial;
                 }
             }
-            Some(Ok(Message::Text(s))) if s == "end" && pcm.len() >= 10666 => {
+            Some(Ok(Message::Text(s))) if s == "end" && pcm.len() >= MIN_PCM => {
                 // Reset the decoder before another connection can use it.
-                packet(&mut mic, &[], 2048).await?;
+                packet(&mut mic, &[], MAX_TRANSCRIPT).await?;
                 *worker.idle.lock().await = Some(mic);
                 return Ok(wave(&pcm, 16000));
             }
@@ -237,6 +249,13 @@ mod tests {
         assert!(board_pcm(&wave(&[0; 12000], 22050)).is_none());
         assert!(board_pcm(&wave(&[0; 12001], 16000)).is_none());
         assert!(board_pcm(&[]).is_none());
+    }
+    #[test]
+    fn one_minute_is_the_last_accepted_sample() {
+        let mut pcm = vec![0; 1_920_000];
+        assert_eq!(board_pcm(&wave(&pcm, 16000)).unwrap().len(), pcm.len());
+        pcm.extend([0, 0]);
+        assert!(board_pcm(&wave(&pcm, 16000)).is_none());
     }
     #[test]
     fn pcm_header() {

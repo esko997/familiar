@@ -1,4 +1,5 @@
 #include "companion.h"
+#include "audio.h"
 #include "profiles.h"
 #include <math.h>
 
@@ -297,7 +298,8 @@ void Companion::render(Mode mode, uint32_t age, const String &text, float level,
   if (buffering)
     info = "MIC ON  LOCAL";
   else if (live)
-    info = "MIC ON  " + String(age / 1000) + " / 15s";
+    info = "MIC ON  " + String(age / 1000) + " / " +
+           String(audio::holdSeconds) + "s";
   if (watch) {
     // Bell and clapper, with a separate touch target from the gold envelope.
     image.fillCircle(202, 5, 3, rgb(aqua));

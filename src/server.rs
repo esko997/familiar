@@ -617,7 +617,7 @@ fn socket_route(
                 return;
             };
             let Ok(Ok(wav)) = tokio::time::timeout(
-                std::time::Duration::from_secs(22),
+                crate::live::CAPTURE_TIMEOUT,
                 crate::live::capture(&mut socket, worker),
             )
             .await
@@ -639,7 +639,7 @@ fn socket_route(
             if let Ok(result) = result
                 && let Some(text) = result["text"]
                     .as_str()
-                    .filter(|s| !s.trim().is_empty() && s.len() <= 2048)
+                    .filter(|s| !s.trim().is_empty() && s.len() <= crate::live::MAX_TRANSCRIPT)
             {
                 if socket
                     .send(Message::Text(format!("F{text}").into()))

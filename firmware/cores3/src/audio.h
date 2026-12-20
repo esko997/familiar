@@ -7,8 +7,15 @@ namespace audio {
 constexpr uint32_t sampleRate = 16000;
 constexpr size_t header = 44;
 constexpr size_t frame = 640; // 40 ms
-constexpr size_t limit = 15 * sampleRate;
+constexpr uint32_t holdSeconds = 60;
+constexpr size_t limit = holdSeconds * sampleRate;
 constexpr size_t capacity = 2 * 1024 * 1024;
+static_assert(limit % frame == 0, "record whole mic frames");
+static_assert(header + limit * sizeof(int16_t) <= capacity, "WAV must fit");
+
+inline bool atLimit(size_t samples, uint32_t elapsedMs) {
+  return samples >= limit || elapsedMs >= holdSeconds * 1000;
+}
 
 inline void put(uint8_t *p, uint32_t value) {
   for (unsigned i = 0; i < 4; ++i)

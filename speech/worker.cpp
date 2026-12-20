@@ -26,7 +26,7 @@ int main() {
 
     uint32_t bytes;
     while (std::fread(&bytes, sizeof(bytes), 1, stdin) == 1) {
-        if (bytes < 10666 || bytes > 480000 || bytes % 2) return 2;
+        if (bytes < 10666 || bytes > 60 * 16000 * sizeof(int16_t) || bytes % 2) return 2;
         std::vector<int16_t> pcm(bytes / 2);
         if (std::fread(pcm.data(), 1, bytes, stdin) != bytes) return 2;
         std::vector<float> samples;

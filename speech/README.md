@@ -14,7 +14,10 @@ Keep the regular transcription and speech URLs configured. The optional
 decoder accepts the board's exact PCM WAV layout, including uploads from
 older firmware. Other layouts and failed or timed-out decoder calls use the
 configured transcription endpoint. Only completed utterances go to the
-final decoder. Captions can miss words, including negation. The listening
+final decoder. For 60-second input, rebuild the Vulkan worker from 0.19.2
+or newer. Older workers reject recordings longer than 15 seconds and trigger
+the configured fallback. The model and caption helper can stay the same.
+Captions can miss words, including negation. The listening
 socket has no access to conversation history or search. See the
 [protocol](../README.md#live-listening).
 

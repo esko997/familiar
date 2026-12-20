@@ -106,8 +106,8 @@ class Listener {
   bool event(bool ended, String &finalText) {
     uint8_t kind;
     size_t count;
-    if (!header(kind, count, ended ? 8500 : 1500) || kind != 0x81 ||
-        count < 2 || count > 2049 || !read(jsonBuffer, count))
+    if (!header(kind, count, ended ? 15000 : 1500) || kind != 0x81 ||
+        count < 2 || count > 4097 || !read(jsonBuffer, count))
       return false;
     jsonBuffer[count] = 0;
     const char *line = reinterpret_cast<const char *>(jsonBuffer + 1);

@@ -861,8 +861,10 @@ Include the usual Bearer header on the upgrade. Use one socket per recording.
 
 * Stream mono 16 kHz signed little-endian PCM16 in binary messages, even
   lengths from 2 to 8192 bytes. Send about 5120 bytes per message. Keep the
-  total between 10,666 and 480,000 bytes (about a third of a second to 15 s).
-  Finish within 22 seconds and 400 audio frames.
+  total between 10,666 and 1,920,000 bytes (about a third of a second to 60 s).
+  Finish within 75 seconds and 1,600 frames, including control frames.
+  The extra time allows for connection delays. Release sends the recording
+  immediately. Silence during a hold does not end the recording.
 * Server text messages starting with `P` replace the entire provisional
   caption. For instance, `Phello` displays “hello”. They may change as
   speech continues. Discard them when the socket closes.

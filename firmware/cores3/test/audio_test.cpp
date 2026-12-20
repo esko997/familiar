@@ -276,6 +276,10 @@ int main(int argc, char **argv) {
   using namespace audio;
   Clip out;
   uint8_t bytes[96] = {};
+  assert(!atLimit(15 * sampleRate, 15000));
+  assert(!atLimit(limit - audio::frame, 59999));
+  assert(atLimit(limit, 59999) && atLimit(limit - audio::frame, 60000));
+  assert(wrap(bytes, limit) == 1920044 && get(bytes + 40) == 1920000);
   assert(!wrap(bytes, 0) && !wrap(bytes, limit + 1));
   assert(wrap(bytes, 8) == 60);
   assert(get(bytes + 4) == 52 && get(bytes + 28) == 32000);

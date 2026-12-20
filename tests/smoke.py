@@ -603,7 +603,7 @@ while size := sys.stdin.buffer.read(4):
 
 
 @contextlib.contextmanager
-def listen(path):
+def listen(path, *, frames=3, overflow=False):
     url = urllib.parse.urlsplit(ENV["FAMILIAR_URL"])
     token = Path(ENV["FAMILIAR_TOKEN_FILE"]).read_text().strip()
     auth = f"Authorization: Bearer {token}\r\n"
@@ -638,8 +638,15 @@ def listen(path):
 
         frame(130, bytes(5120))
         assert stream.read(13) == b"\x81\x0bPsearch now"
-        frame(130, bytes(5120))
-        frame(130, bytes(5120))
+        for _ in range(frames - 1):
+            frame(130, bytes(5120))
+        if overflow:
+            frame(130, bytes(2))
+            # One extra sample must close the socket without a final
+            # transcript, a model call or a saved turn.
+            assert not stream.read(1)
+            yield None
+            return
         frame(129, b"end")
         assert stream.read(13) == b"\x81\x0bFmock voice"
 
@@ -696,6 +703,11 @@ def check_listen(base, folder):
         request("/v1/audio/dialog", token=False, code=401)
 
         with listen("listen"):
+            pass
+        # 375 packets of 160 ms each are a full minute on the board.
+        with listen("listen", frames=375):
+            pass
+        with listen("dialog", frames=375, overflow=True):
             pass
         assert calls == (len(Stub.calls), len(Stub.queries), len(Stub.plans))
         assert before == request("/v1/conversations")

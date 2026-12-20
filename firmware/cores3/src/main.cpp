@@ -492,6 +492,7 @@ void handleUpdates() {
 // Only an eligible physical press opens the mic. Until the hold is
 // confirmed, no worker is queued and these samples belong to the UI.
 void beginBuffer() {
+  pressAt = millis(); // A spoken edit starts its own hold too.
   editing = {};
   samples = checked = peak = 0;
   meter = 0;
@@ -573,7 +574,7 @@ void recordFrame() {
     peak = std::max(peak, level);
     meter = std::min(1.f, sqrtf(level / 9500.f));
   }
-  if (samples >= audio::limit || millis() - pressAt >= 15000) {
+  if (audio::atLimit(samples, millis() - pressAt)) {
     if (buffering)
       discardBuffer();
     else
@@ -737,7 +738,6 @@ void touch() {
     }
     if ((ready() || mode == Mode::Error) && !busy) {
       pendingPress = true;
-      pressAt = millis();
       beginBuffer();
     } else
       tap();
@@ -1106,7 +1106,8 @@ void loop() {
     envelopeDrawn = showEnvelope(now);
     watchDrawn = showWatch(now);
     pictureDrawn = showPictureButton();
-    face.render(mode, now - entered, message, meter,
+    const uint32_t age = now - (mode == Mode::Listening ? pressAt : entered);
+    face.render(mode, age, message, meter,
                 verified && WiFi.isConnected(), chosen.index, canStop(),
                 battery, envelopeDrawn, watchDrawn, buffering, pictureDrawn);
     // Reaching the loop with a provisioned board and a drawn frame is a
