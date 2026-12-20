@@ -974,3 +974,19 @@ text and request it from `/v1/audio/speech` using the same voice.
 ## Deployment
 
 See [deploy/README.md](deploy/README.md) for Podman, Switchyard and migration.
+
+### Answering Side2 questions
+
+Ask “What needs my input?” and “Next question” to hear pending multiple
+choice questions. Say “Answer option two” within three minutes in the same
+thread. Read the host, session, question and selected answer before tapping
+Confirm. A changed or expired question cannot be answered. Oversized
+reviews, terminal prompts and free text stay in Side2. These answers go to
+the agent asking the question and may authorize real work.
+
+Configure a direct host map in `prompts.json` with the same fields as
+`replies.json`. Supply separate `prompt-<host>.token` and
+`prompt-<host>-ca.pem` files for each host. Grant only `agent:observe`,
+`prompt:read` and `prompt:answer` on that host. Enable `questions` on the
+linked speaker only. The local planner can request a question or propose
+an option number. It never gets the question text, options or a submit tool.

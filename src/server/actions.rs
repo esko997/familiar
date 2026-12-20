@@ -25,6 +25,7 @@ use std::{
 const TTL: Duration = Duration::from_secs(60);
 use super::conversation::{Call, Context};
 enum Draft {
+    Answer(Box<crate::observer::agent_api::Choice>),
     Watches(Vec<crate::observer::Agent>),
     Image(String),
     Note(notes::Draft),
@@ -42,6 +43,7 @@ impl Draft {
                     .collect::<Vec<_>>()
                     .join("\n")
             ),
+            Self::Answer(d) => d.review(),
             Self::Image(s) => format!("Generate a picture of\n{s}"),
             Self::Memory(d) => d.review(),
             Self::Note(d) => d.review(),
@@ -56,6 +58,7 @@ impl Draft {
                 list.len(),
                 if list.len() == 1 { "agent" } else { "agents" }
             ),
+            Self::Answer(_) => "Review the question and exact choice before sending.".into(),
             Self::Image(_) => "Check the picture description before confirming.".into(),
             Self::Memory(d) => d.summary(),
             Self::Note(d) => d.summary(),
@@ -65,6 +68,7 @@ impl Draft {
     }
     fn scope(&self) -> Scope {
         match self {
+            Self::Answer(_) => Scope::Questions,
             Self::Image(_) => Scope::Images,
             Self::Watches(_) => Scope::Agents,
             Self::Memory(_) => Scope::Memory,
@@ -98,6 +102,7 @@ pub(super) struct Actions {
     pub existing: Option<Client>,
     pub replies: crate::observer::agent_api::Replies,
     pub assistants: Option<crate::observer::agent_api::Assistants>,
+    pub questions: crate::observer::agent_api::Questions,
     pub context: Context,
     pending: Pending,
 }
@@ -134,6 +139,7 @@ impl Actions {
             dispatch,
             replies: crate::observer::agent_api::Replies::open(dir)?,
             assistants: crate::observer::agent_api::Assistants::open(dir)?,
+            questions: crate::observer::agent_api::Questions::open(dir)?,
             context: Context::default(),
             pending: Pending::default(),
         })
@@ -204,6 +210,23 @@ impl Actions {
     }
 }
 
+pub(super) async fn answer(
+    app: &super::App,
+    client: &Identity,
+    input: Ask,
+    choice: Option<crate::observer::agent_api::Choice>,
+) -> Result<Turn> {
+    app.actions.pending.lock().unwrap().remove(&client.id);
+    review(
+        app,
+        client,
+        input,
+        choice.map(|q| Draft::Answer(Box::new(q))).ok_or(
+            "Please ask for pending questions first, then choose one of the listed options.",
+        ),
+    )
+    .await
+}
 pub(super) async fn watches(
     app: &super::App,
     client: &Identity,
@@ -420,6 +443,12 @@ pub(super) async fn confirm(
         return Err(Failure::Forbidden);
     }
     let outcome = match p.draft {
+        Draft::Answer(choice) => match app.actions.questions.answer(&choice, &id).await {
+            Ok(()) => json!({"state":"answered","text":"Sent your answer to Side2."}),
+            Err(e) => {
+                json!({"state":if e==crate::observer::agent_api::Problem::Uncertain{"uncertain"}else{"failed"},"text":e.message()})
+            }
+        },
         Draft::Watches(list) => {
             let inbox = app.watches.as_ref().ok_or(Failure::Unavailable)?;
             match inbox.watch_many(client.group(), &list).await {

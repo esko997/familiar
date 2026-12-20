@@ -4,6 +4,7 @@ mod conversation;
 mod dashboard;
 mod dialog;
 mod images;
+mod questions;
 mod recent;
 mod watch;
 use crate::{AUDIO_LIMIT, Ask, Serve, Turn, http, spoken, store, upstream::Providers};
@@ -229,7 +230,7 @@ async fn status(State(app): State<Shared>, Extension(client): Extension<Identity
         voices.extend_from_slice(&piper.voices);
     }
     Json(
-        json!({"name":"Familiar","assistants":app.actions.assistants.as_ref().filter(|_|client.can(Scope::Assistants)).map(|api|api.names()).unwrap_or_default(),"conversational":c.conversational,"project_memory":client.can(Scope::Memory),"linked":app.access.partner(&client).is_some(),"existing_agents":app.actions.existing.is_some() && client.can(Scope::Dispatch),"workspace":app.actions.workspace.is_some() && client.can(Scope::Workspace),"dispatch":app.actions.dispatch.is_some() && client.can(Scope::Dispatch),"notes":app.actions.notes.is_some() && client.can(Scope::Notes),"image_generation":app.renderer.is_some() && client.can(Scope::Images),"voice_choices":voices,"live_captions":app.captions.is_some(),"voice_dialog":app.captions.is_some() && c.stt.is_some() && c.tts.is_some(),"quick_voice":app.upstream.quick.is_some(),"version":env!("CARGO_PKG_VERSION"),"model":c.model,
+        json!({"name":"Familiar","questions":app.actions.questions.enabled() && client.can(Scope::Questions),"assistants":app.actions.assistants.as_ref().filter(|_|client.can(Scope::Assistants)).map(|api|api.names()).unwrap_or_default(),"conversational":c.conversational,"project_memory":client.can(Scope::Memory),"linked":app.access.partner(&client).is_some(),"existing_agents":app.actions.existing.is_some() && client.can(Scope::Dispatch),"workspace":app.actions.workspace.is_some() && client.can(Scope::Workspace),"dispatch":app.actions.dispatch.is_some() && client.can(Scope::Dispatch),"notes":app.actions.notes.is_some() && client.can(Scope::Notes),"image_generation":app.renderer.is_some() && client.can(Scope::Images),"voice_choices":voices,"live_captions":app.captions.is_some(),"voice_dialog":app.captions.is_some() && c.stt.is_some() && c.tts.is_some(),"quick_voice":app.upstream.quick.is_some(),"version":env!("CARGO_PKG_VERSION"),"model":c.model,
         "device":client.id!="owner","agents_read":client.can(Scope::Agents),"watches":client.can(Scope::Agents)&&app.watches.is_some(),"agent_sessions":client.can(Scope::Agents) && app.sessions().is_some(),
         "search_configured":client.can(Scope::Search) && app.upstream.search_url.is_some(),"timezone":c.timezone,
         "spoken_turns":c.tts.is_some(), "transcription_configured":c.stt.is_some(),"speech_configured":c.tts.is_some()}),
@@ -356,6 +357,12 @@ async fn handle_turn(
     };
     if input.revise_id.is_some() {
         return conversation::revise(app, client, input).await;
+    }
+    if !explicit_image
+        && app.actions.questions.enabled()
+        && let Some(intent) = questions::parse(&input.text)
+    {
+        return questions::handle(app, client, input, intent).await;
     }
     if !explicit_image
         && let Some(api) = &app.actions.assistants

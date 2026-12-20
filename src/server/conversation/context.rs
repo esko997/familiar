@@ -12,6 +12,7 @@ type Entries<T> = Arc<Mutex<HashMap<String, (String, Instant, T)>>>;
 #[derive(Default)]
 pub(in crate::server) struct Context {
     focus: Entries<Ref>,
+    question: Entries<crate::observer::agent_api::Question>,
     pending: Entries<Call>,
 }
 
@@ -38,6 +39,21 @@ fn remember<T: Send + 'static>(
     });
 }
 impl Context {
+    pub fn show(&self, owner: &str, thread: &str, q: Option<crate::observer::agent_api::Question>) {
+        self.question.lock().unwrap().remove(owner);
+        if let Some(q) = q {
+            remember(&self.question, owner, thread, q, 180)
+        }
+    }
+    pub fn question(
+        &self,
+        owner: &str,
+        thread: &str,
+    ) -> Option<crate::observer::agent_api::Question> {
+        let map = self.question.lock().unwrap();
+        let (id, until, v) = map.get(owner)?;
+        (id == thread && Instant::now() < *until).then(|| v.clone())
+    }
     pub fn focus(&self, owner: &str, thread: &str, selected: Option<Ref>) {
         if let Some(id) = selected {
             remember(&self.focus, owner, thread, id, 600);

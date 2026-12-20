@@ -44,8 +44,9 @@ impl Catalog {
         let properties: serde_json::Map<_,_> = fields.iter().map(|&key| {
             let shape = match key {
                 "filter" => json!({"type":"string","enum":["summary","working","idle","blocked","attention","recent","projects","hosts"]}),
+                "option" => json!({"type":"integer","minimum":1,"maximum":9}),
                 "agent_type" => json!({"type":"string","enum":["codex","claude","agy"]}),
-                "existing" | "append" | "verbatim" => json!({"type":"boolean"}),
+                "next" | "existing" | "append" | "verbatim" => json!({"type":"boolean"}),
                 _ => json!({"type":"string"}),
             };
             (key.into(),shape)
@@ -56,6 +57,10 @@ impl Catalog {
 
     pub(super) fn for_request(app: &App, client: &Identity, text: &str) -> Self {
         let mut tools = Self::default();
+        if client.can(Scope::Questions) && app.actions.questions.enabled() {
+            tools.add("pending_questions","Read a pending Side2 multiple choice question requiring user input. Set next true for the next question.",&["next"],&[]);
+            tools.add("draft_answer","Propose the explicitly spoken option number for the last question. Never pick a default.",&["option"],&["option"]);
+        }
         if client.can(Scope::Agents) {
             tools.add("agent_status","Check Side2. Use summary for a named agent. Target is a spoken agent, host or project label. Omit target for the whole fleet.", &["target","filter"], &[]);
             if client.group() == "owner" {
@@ -197,6 +202,7 @@ impl Catalog {
                 for (key, value) in obj {
                     let field = &schema["properties"][key];
                     let valid = match field["type"].as_str() {
+                        Some("integer") => value.as_u64().is_some_and(|v| (1..=9).contains(&v)),
                         Some("boolean") => value.is_boolean(),
                         Some("string") => value.as_str().is_some_and(|s| {
                             s.len() <= 8192
@@ -336,6 +342,13 @@ pub(super) enum Decision {
     deny_unknown_fields
 )]
 pub(in crate::server) enum Call {
+    PendingQuestions {
+        #[serde(default)]
+        next: bool,
+    },
+    DraftAnswer {
+        option: usize,
+    },
     AgentReply {
         target: Option<String>,
         #[serde(default)]

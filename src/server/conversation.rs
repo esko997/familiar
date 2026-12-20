@@ -259,6 +259,13 @@ async fn execute(
     call: Call,
 ) -> Result<Turn> {
     match call {
+        Call::PendingQuestions { next } => {
+            super::questions::handle(app, client, input, super::questions::Intent::Read(next)).await
+        }
+        Call::DraftAnswer { option } => {
+            super::questions::handle(app, client, input, super::questions::Intent::Pick(option))
+                .await
+        }
         Call::AgentReply { target, verbatim } => {
             reply::read(app, client, input, target, verbatim).await
         }

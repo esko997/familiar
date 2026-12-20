@@ -13,32 +13,39 @@ struct Direct {
 #[derive(Default)]
 pub struct Replies(HashMap<String, Endpoint>);
 
+pub(super) fn endpoints(
+    root: Option<&Path>,
+    config_name: &str,
+    prefix: &str,
+) -> anyhow::Result<HashMap<String, Endpoint>> {
+    let mut hosts = HashMap::new();
+    if let Some(root) = root
+        && root.join(format!("{config_name}.json")).try_exists()?
+    {
+        let path = root.join(format!("{config_name}.json"));
+        ensure!(
+            fs::metadata(&path)?.len() <= 65536,
+            "invalid reply configuration"
+        );
+        let config: HashMap<String, Direct> = serde_json::from_slice(&fs::read(path)?)
+            .map_err(|_| anyhow::anyhow!("invalid reply configuration"))?;
+        ensure!(config.len() <= 64, "too many reply hosts");
+        for (host, direct) in config {
+            ensure!(protocol::peer_id(&host), "invalid reply host");
+            let endpoint = Endpoint::load(
+                &direct.url,
+                &root.join(format!("{prefix}-{host}.token")),
+                &root.join(format!("{prefix}-{host}-ca.pem")),
+                &direct.peer_id,
+            )?;
+            hosts.insert(host, endpoint);
+        }
+    }
+    Ok(hosts)
+}
 impl Replies {
     pub fn open(root: Option<&Path>) -> anyhow::Result<Self> {
-        let mut hosts = HashMap::new();
-        if let Some(root) = root
-            && root.join("replies.json").try_exists()?
-        {
-            let path = root.join("replies.json");
-            ensure!(
-                fs::metadata(&path)?.len() <= 65536,
-                "invalid reply configuration"
-            );
-            let config: HashMap<String, Direct> = serde_json::from_slice(&fs::read(path)?)
-                .map_err(|_| anyhow::anyhow!("invalid reply configuration"))?;
-            ensure!(config.len() <= 64, "too many reply hosts");
-            for (host, direct) in config {
-                ensure!(protocol::peer_id(&host), "invalid reply host");
-                let endpoint = Endpoint::load(
-                    &direct.url,
-                    &root.join(format!("reply-{host}.token")),
-                    &root.join(format!("reply-{host}-ca.pem")),
-                    &direct.peer_id,
-                )?;
-                hosts.insert(host, endpoint);
-            }
-        }
-        Ok(Self(hosts))
+        Ok(Self(endpoints(root, "replies", "reply")?))
     }
 
     pub async fn read(&self, agent: &Agent) -> Result<String, Problem> {
