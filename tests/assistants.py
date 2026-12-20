@@ -24,7 +24,7 @@ class Session(Side2):
     def handle_rpc(self, rpc):
         if rpc["type"] == "transcript.subscribe":
             assert rpc["session_id"] == "9"
-            tail = self.entries[:-2] if self.lag else self.entries
+            tail = self.entries[:-3] if self.lag else self.entries
             self.lag = False
             return {"host": "hub", "session_id": "9", "entries": tail}
         value = super().handle_rpc(rpc)
@@ -38,6 +38,7 @@ class Session(Side2):
                         "markdown": rpc["text"],
                         "truncated_line": False,
                     },
+                    {"role": "thinking", "status": "complete", "markdown": "do not expose"},
                     {
                         "role": "assistant",
                         "uid": len(self.entries) + 2,

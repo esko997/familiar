@@ -79,6 +79,7 @@ fn explicit(text: &str) -> Option<Route> {
         ("codex", "codex"),
         ("agy", "antigravity"),
         ("agy", "anti gravity"),
+        ("agy", "anti-gravity"),
         ("agy", "agy"),
     ] {
         if let Some(body) = take(target, alias) {
@@ -228,6 +229,10 @@ mod tests {
             Some(Route::Enter("codex"))
         );
         assert_eq!(explicit("Go back to Familiar!"), Some(Route::Local));
+        assert_eq!(
+            explicit("Ask Anti-gravity, why?"),
+            Some(Route::Ask("agy", "why?".into()))
+        );
         for text in [
             "Do not ask Claude about that",
             "What if I ask Claude?",

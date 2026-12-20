@@ -190,7 +190,15 @@ fn paired<'a>(tail: &'a Value, prior: &[Value], question: &str) -> Option<&'a st
         .rev()
         .filter(|e| !(e["role"] == "system" && e["subtype"] == "meta"));
     let last = recent.next()?;
-    let user = recent.next()?;
+    // Side2 may report one or more separate reasoning entries. Ignore
+    // their content entirely. A tool event or another answer is a boundary.
+    let user = recent.find(|e| {
+        e["role"] != "thinking"
+            || e["status"] != "complete"
+            || ["tool_args_json", "tool_name", "tool_result"]
+                .iter()
+                .any(|k| !e[*k].is_null() && e[*k] != "")
+    })?;
     for entry in [last, user] {
         let uid = entry.get("uid")?;
         if uid.is_null() || prior.contains(uid) {
@@ -206,6 +214,23 @@ fn paired<'a>(tail: &'a Value, prior: &[Value], question: &str) -> Option<&'a st
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn separate_reasoning_cannot_be_returned_or_bridge_a_tool() {
+        let mut data = json!({"entries":[
+            {"role":"user","markdown":"Question?","uid":"a","truncated_line":false},
+            {"role":"thinking","markdown":"hidden","status":"complete","uid":"c"},
+            {"role":"thinking","status":"complete","uid":"d"},
+            {"role":"assistant","markdown":"Yes.","status":"complete","uid":"b","truncated_line":false}]});
+        assert_eq!(paired(&data, &[], "Question?"), Some("Yes."));
+        assert_eq!(paired(&data, &[json!("a")], "Question?"), None);
+        assert_eq!(paired(&data, &[], "Different?"), None);
+        data["entries"][1]["tool_name"] = json!("read");
+        assert_eq!(paired(&data, &[], "Question?"), None);
+        data["entries"][1]["role"] = json!("tool");
+        assert_eq!(paired(&data, &[], "Question?"), None);
+        data["entries"].as_array_mut().unwrap().pop();
+        assert_eq!(paired(&data, &[], "Question?"), None);
+    }
     #[test]
     fn only_new_correlated_answers() {
         let mut data = json!({"entries":[
