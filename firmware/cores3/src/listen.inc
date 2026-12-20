@@ -229,6 +229,13 @@ public:
           return false;
         if (!demo && !offerReview(meta))
           return false;
+        if (!demo) {
+          const char *route = meta["assistant"] | "";
+          activeAssistant.store(!strcmp(route, "codex")    ? 1
+                                : !strcmp(route, "claude") ? 2
+                                : !strcmp(route, "agy")    ? 3
+                                                           : 0);
+        }
         answer = text;
         sendUpdate(Mode::Answer, answer.c_str());
       } else if (jsonBuffer[0] == 'L' &&

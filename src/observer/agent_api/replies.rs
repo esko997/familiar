@@ -98,7 +98,7 @@ fn verify<'a>(s: &'a Snapshot, a: &Agent) -> Result<&'a str, Problem> {
     Ok(&session.session_id)
 }
 
-fn extract(data: &Value) -> Option<&str> {
+pub(super) fn extract(data: &Value) -> Option<&str> {
     // Never walk back through a new prompt or a tool to find a stale answer.
     let e = data["entries"]
         .as_array()?

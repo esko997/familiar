@@ -496,6 +496,38 @@ views after at most 18 seconds. Only display fields are returned. Neither
 terminal text nor internal session identifiers go to the model or clients.
 The independent activity feed still provides recent work and attention.
 
+### Hosted assistants via Side2
+
+“Ask Claude, why is the ocean blue?” routes only that question. “Talk to
+Codex” keeps the same backend for this client and thread until you switch back.
+“Back to Familiar” switches back. Antigravity also accepts “agy”. These
+explicit requests skip local chat inference. Recognition and playback stay
+on Familiar. An assistant has its own persistent context across all users
+of its dedicated Side2 session, even after the voice thread ends.
+
+Use separate, restricted, interactive sessions. Review the provider's
+permissions and retention policy before enabling this on a shared device.
+Familiar doesn't forward local history, retrieved memories or credentials.
+The provider and the remote terminal do receive the question. Both prompt
+and answer are private placeholders in Familiar. If disconnected, check
+Side2 before trying again. Stopping playback doesn't stop a remote agent.
+
+In the private connectors folder install `assistants-ca.pem`, a mode 0600
+`assistants.token` and `assistants.json` for a direct Side2 host. Grant only
+`agent:observe`, `agent:message:granted` and `transcript:read` for the exact
+sessions. Populate the pins from an authenticated `agent.snapshot`.
+
+```json
+{"url":"wss://lab.example:8786/v2","host":"lab","epoch":"80","space_id":"5",
+ "sessions":{"codex":{"session_id":"14","session_ref":"80.2","tab_id":"9"}}}
+```
+
+Each key is one of `codex`, `claude` and `agy`. A daemon restart or a replaced
+session requires an operator to recheck the destination and update the pins.
+Add `assistants` to the linked speaker's scopes to opt it in. The owner
+uses the connector automatically. Check `assistants` on `GET /v1/status`.
+The CLI, MCP `familiar_ask` and the turns API use the same routing.
+
 ### Reading agent replies
 
 With conversational routing, the agent observer and the optional reply

@@ -14,7 +14,7 @@ audio::Clip clip;
 StopLatch stopLatch;
 Capture capture;
 std::atomic<bool> liveCaptions{false};
-std::atomic<uint8_t> fastVoices{0};
+std::atomic<uint8_t> fastVoices{0}, activeAssistant{0};
 QueueHandle_t requests, updates;
 std::atomic<bool> scopedDevice{false}, agentsRead{false}, imagesEnabled{false};
 std::atomic<uint32_t> attentionAt{0}, watchAt{0};
@@ -182,6 +182,7 @@ int call(const char *path, const uint8_t *body = nullptr, size_t len = 0,
     failure = "No release published";
   else if (status == 404) {
     conversation[0] = 0;
+    activeAssistant.store(0);
     failure = "Chat expired. Try again";
   } else if (status == 504 || status == HTTPC_ERROR_READ_TIMEOUT)
     failure = "Timed out. Try again";

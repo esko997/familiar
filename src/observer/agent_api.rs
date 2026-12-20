@@ -1,5 +1,7 @@
 //! Side2 agent.v1 and separately credentialed workspace methods. The caller
 //! owns confirmation and durable receipts. Never retry writes on a lost reply.
+mod assistants;
+pub use assistants::Assistants;
 mod model;
 mod observe;
 mod replies;

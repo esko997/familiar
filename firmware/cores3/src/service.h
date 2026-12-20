@@ -49,7 +49,7 @@ extern audio::Clip clip;
 extern StopLatch stopLatch;
 extern Capture capture;
 extern std::atomic<bool> liveCaptions;
-extern std::atomic<uint8_t> fastVoices;
+extern std::atomic<uint8_t> fastVoices, activeAssistant;
 extern std::atomic<bool> scopedDevice, agentsRead, imagesEnabled;
 extern std::atomic<uint32_t> attentionAt, watchAt;
 extern TaskHandle_t attentionWorker;

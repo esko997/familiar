@@ -1,6 +1,7 @@
 #include "companion.h"
 #include "audio.h"
 #include "profiles.h"
+#include "service.h"
 #include <math.h>
 
 namespace {
@@ -275,7 +276,10 @@ void Companion::render(Mode mode, uint32_t age, const String &text, float level,
   image.setTextSize(1);
   image.setTextColor(rgb(color));
   image.setTextDatum(middle_left);
-  image.drawString(label(mode), 25, 14);
+  static const char *routes[] = {"READY", "CODEX", "CLAUDE", "AGY"};
+  const auto route = activeAssistant.load();
+  image.drawString(mode == Mode::Ready && route < 4 ? routes[route] : label(mode),
+                   25, 14);
   // Keep the gauge between the longest mode label and the mic timer.
   const uint32_t cell = battery.usb             ? aqua
                         : battery.percent < 0   ? shade

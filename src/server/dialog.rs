@@ -240,6 +240,9 @@ async fn reply(
         spoken::passage(&answer.text)
     };
     let mut meta = json!({"text":text,"conversation_id":answer.conversation_id});
+    if let Some(name) = super::assistants::active(app, client, &answer.conversation_id).await? {
+        meta["assistant"] = json!(name);
+    }
     if let Some(id) = &answer.action_id {
         meta["action_id"] = json!(id);
         meta["editable"] = json!(answer.editable);

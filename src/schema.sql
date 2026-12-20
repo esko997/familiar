@@ -46,3 +46,11 @@ CREATE TABLE IF NOT EXISTS handoffs (
     turn_id TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
     source TEXT NOT NULL REFERENCES turns(id) ON DELETE CASCADE
 );
+
+-- Explicit, per-conversation hosted mode. No prompts or assistant replies.
+CREATE TABLE IF NOT EXISTS assistant_routes (
+    owner TEXT NOT NULL,
+    thread TEXT NOT NULL,
+    assistant TEXT NOT NULL CHECK(assistant IN ('codex','agy','claude')),
+    PRIMARY KEY(owner,thread)
+);

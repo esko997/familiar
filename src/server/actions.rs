@@ -97,6 +97,7 @@ pub(super) struct Actions {
     pub workspace: Option<crate::observer::agent_api::Workspace>,
     pub existing: Option<Client>,
     pub replies: crate::observer::agent_api::Replies,
+    pub assistants: Option<crate::observer::agent_api::Assistants>,
     pub context: Context,
     pending: Pending,
 }
@@ -132,6 +133,7 @@ impl Actions {
             existing: dir.map(Client::existing).transpose()?.flatten(),
             dispatch,
             replies: crate::observer::agent_api::Replies::open(dir)?,
+            assistants: crate::observer::agent_api::Assistants::open(dir)?,
             context: Context::default(),
             pending: Pending::default(),
         })
