@@ -189,7 +189,7 @@ impl Familiar {
         output(self.api.get("/v1/agents").await)
     }
     #[tool(
-        description = "Ask Familiar. An explicitly requested Ask Claude, Ask Codex or Ask Antigravity sends that question to a persistent hosted session. Never delegate without explicit user intent. Also request saved projects and handoffs, Switchyard notes, Side2 workspace creation, launches or messages. Show action_preview and wait for explicit approval before calling familiar_confirm. When search is configured, public lookups may return sources with the answer. Omit conversation_id for a new thread. Reuse a request_id to safely retry the same input."
+        description = "Ask Familiar. An explicitly requested Ask Claude, Ask Codex or Ask Antigravity sends that question to a persistent hosted session. Never delegate without explicit user intent. Also request local memory searches, reviewed personal memories, pending Side2 questions and reviewed option numbers, saved projects and handoffs, Switchyard notes, Side2 workspace creation, launches or messages. Show action_preview and wait for explicit approval before calling familiar_confirm. When search is configured, public lookups may return sources with the answer. Omit conversation_id for a new thread. Reuse a request_id to safely retry the same input."
     )]
     async fn familiar_ask(
         &self,

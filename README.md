@@ -990,3 +990,40 @@ Configure a direct host map in `prompts.json` with the same fields as
 `prompt:read` and `prompt:answer` on that host. Enable `questions` on the
 linked speaker only. The local planner can request a question or propose
 an option number. It never gets the question text, options or a submit tool.
+
+### Shared SilverBullet memory
+
+“Remember that I prefer tea in the morning” opens a private review. A
+confirmed fact is searchable immediately on the linked device and owner.
+“Search my memory for tea” searches by keyword. “What do you remember
+about Orchid?” checks the existing project notebook first. A local chat
+model can also propose a lookup or save. The lookup reads matching excerpts
+directly to the caller without passing them into another model call. The
+hosted assistants never receive retrieved excerpts.
+
+Prepare a local, operator-reviewed snapshot on the machine with SilverBullet.
+
+```sh
+umask 077
+python3 tools/silverbullet_sync.py "$SPACE" --review "$PRIVATE/candidates.tsv"
+# Review locally. Copy only column one of approved rows into approved.txt.
+python3 tools/silverbullet_sync.py "$SPACE" --approved "$PRIVATE/approved.txt" \
+  --output "$PRIVATE/library.json"
+```
+
+Keep all three files outside the space and repository. Only install
+`library.json` in the private connectors folder. Review sentences for
+personal, operational and sensitive information. Filters alone cannot
+establish suitability for a shared speaker. The exporter scans Memory
+and Projects, skips symlinks and excludes new or edited excerpts until
+reviewed. Refresh the snapshot and restart the server to update it.
+
+For a locally synchronized space, add `--mounted-space /data/notes/space`
+to the export command, using the absolute path **inside** the server.
+This prepares a dedicated voice page and its index entry on the source.
+Mount the same space and allow atomic staging immediately outside it on
+the same filesystem. Only reviewed excerpts still present in their original
+pages are returned in this mode. Confirmed facts are queued in Familiar
+until the space is connected. Startup and each confirmed save drain the
+queue to `Memory/familiar-voice.md` using stable IDs. Reserve that page for
+reviewed facts. Delete a synced line to forget it. SilverBullet handles sync.

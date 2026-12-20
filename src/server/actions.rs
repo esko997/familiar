@@ -25,6 +25,7 @@ use std::{
 const TTL: Duration = Duration::from_secs(60);
 use super::conversation::{Call, Context};
 enum Draft {
+    Fact(String),
     Answer(Box<crate::observer::agent_api::Choice>),
     Watches(Vec<crate::observer::Agent>),
     Image(String),
@@ -43,6 +44,7 @@ impl Draft {
                     .collect::<Vec<_>>()
                     .join("\n")
             ),
+            Self::Fact(text) => format!("Save to shared SilverBullet memory?\n{text}"),
             Self::Answer(d) => d.review(),
             Self::Image(s) => format!("Generate a picture of\n{s}"),
             Self::Memory(d) => d.review(),
@@ -59,6 +61,7 @@ impl Draft {
                 if list.len() == 1 { "agent" } else { "agents" }
             ),
             Self::Answer(_) => "Review the question and exact choice before sending.".into(),
+            Self::Fact(_) => "Check this memory before saving it to SilverBullet.".into(),
             Self::Image(_) => "Check the picture description before confirming.".into(),
             Self::Memory(d) => d.summary(),
             Self::Note(d) => d.summary(),
@@ -69,6 +72,7 @@ impl Draft {
     fn scope(&self) -> Scope {
         match self {
             Self::Answer(_) => Scope::Questions,
+            Self::Fact(_) => Scope::Memory,
             Self::Image(_) => Scope::Images,
             Self::Watches(_) => Scope::Agents,
             Self::Memory(_) => Scope::Memory,
@@ -210,6 +214,15 @@ impl Actions {
     }
 }
 
+pub(super) async fn fact(
+    app: &super::App,
+    client: &Identity,
+    input: Ask,
+    draft: std::result::Result<String, &str>,
+) -> Result<Turn> {
+    app.actions.pending.lock().unwrap().remove(&client.id);
+    review(app, client, input, draft.map(Draft::Fact)).await
+}
 pub(super) async fn answer(
     app: &super::App,
     client: &Identity,
@@ -309,8 +322,18 @@ pub(super) async fn memory(
     if !client.can(Scope::Memory) {
         return Err(Failure::Forbidden);
     }
+    let fallback = match &intent {
+        memory::Intent::Read {
+            project,
+            handoff: false,
+        } if app.library.is_some() && client.group() == "owner" => Some(project.clone()),
+        _ => None,
+    };
     let outcome = memory::prepare(&app.db, client.group(), intent).await;
     match outcome {
+        Err(memory::Problem::Missing) if fallback.is_some() => {
+            super::library::handle(app, client, input, false, fallback.unwrap()).await
+        }
         Ok(memory::Prepared::Read(text)) => {
             store::create(
                 &app.db,
@@ -443,6 +466,7 @@ pub(super) async fn confirm(
         return Err(Failure::Forbidden);
     }
     let outcome = match p.draft {
+        Draft::Fact(text) => super::library::save(&app, &id, &text).await?,
         Draft::Answer(choice) => match app.actions.questions.answer(&choice, &id).await {
             Ok(()) => json!({"state":"answered","text":"Sent your answer to Side2."}),
             Err(e) => {

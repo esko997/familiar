@@ -4,6 +4,7 @@ mod conversation;
 mod dashboard;
 mod dialog;
 mod images;
+mod library;
 mod questions;
 mod recent;
 mod watch;
@@ -87,6 +88,7 @@ impl IntoResponse for Failure {
 }
 
 struct App {
+    library: Option<Arc<library::Library>>,
     access: Access,
     actions: actions::Actions,
     activity: dashboard::Activity,
@@ -230,7 +232,7 @@ async fn status(State(app): State<Shared>, Extension(client): Extension<Identity
         voices.extend_from_slice(&piper.voices);
     }
     Json(
-        json!({"name":"Familiar","questions":app.actions.questions.enabled() && client.can(Scope::Questions),"assistants":app.actions.assistants.as_ref().filter(|_|client.can(Scope::Assistants)).map(|api|api.names()).unwrap_or_default(),"conversational":c.conversational,"project_memory":client.can(Scope::Memory),"linked":app.access.partner(&client).is_some(),"existing_agents":app.actions.existing.is_some() && client.can(Scope::Dispatch),"workspace":app.actions.workspace.is_some() && client.can(Scope::Workspace),"dispatch":app.actions.dispatch.is_some() && client.can(Scope::Dispatch),"notes":app.actions.notes.is_some() && client.can(Scope::Notes),"image_generation":app.renderer.is_some() && client.can(Scope::Images),"voice_choices":voices,"live_captions":app.captions.is_some(),"voice_dialog":app.captions.is_some() && c.stt.is_some() && c.tts.is_some(),"quick_voice":app.upstream.quick.is_some(),"version":env!("CARGO_PKG_VERSION"),"model":c.model,
+        json!({"name":"Familiar","library":app.library.is_some() && client.group()=="owner" && client.can(Scope::Memory),"questions":app.actions.questions.enabled() && client.can(Scope::Questions),"assistants":app.actions.assistants.as_ref().filter(|_|client.can(Scope::Assistants)).map(|api|api.names()).unwrap_or_default(),"conversational":c.conversational,"project_memory":client.can(Scope::Memory),"linked":app.access.partner(&client).is_some(),"existing_agents":app.actions.existing.is_some() && client.can(Scope::Dispatch),"workspace":app.actions.workspace.is_some() && client.can(Scope::Workspace),"dispatch":app.actions.dispatch.is_some() && client.can(Scope::Dispatch),"notes":app.actions.notes.is_some() && client.can(Scope::Notes),"image_generation":app.renderer.is_some() && client.can(Scope::Images),"voice_choices":voices,"live_captions":app.captions.is_some(),"voice_dialog":app.captions.is_some() && c.stt.is_some() && c.tts.is_some(),"quick_voice":app.upstream.quick.is_some(),"version":env!("CARGO_PKG_VERSION"),"model":c.model,
         "device":client.id!="owner","agents_read":client.can(Scope::Agents),"watches":client.can(Scope::Agents)&&app.watches.is_some(),"agent_sessions":client.can(Scope::Agents) && app.sessions().is_some(),
         "search_configured":client.can(Scope::Search) && app.upstream.search_url.is_some(),"timezone":c.timezone,
         "spoken_turns":c.tts.is_some(), "transcription_configured":c.stt.is_some(),"speech_configured":c.tts.is_some()}),
@@ -365,16 +367,22 @@ async fn handle_turn(
         return questions::handle(app, client, input, intent).await;
     }
     if !explicit_image
-        && let Some(api) = &app.actions.assistants
-        && let Some(route) = assistants::route(app, client, &input).await?
+        && app.library.is_some()
+        && let Some((write, query)) = library::parse(&input.text)
     {
-        return assistants::respond(app, client, api, input, route).await;
+        return library::handle(app, client, input, write, query).await;
     }
     if let Some(resume) = recent::command(&input.text) {
         return recent::reply(app, client, input, resume).await;
     }
     if let Some(intent) = crate::memory::parse(&input.text) {
         return actions::memory(app, client, input, intent).await;
+    }
+    if !explicit_image
+        && let Some(api) = &app.actions.assistants
+        && let Some(route) = assistants::route(app, client, &input).await?
+    {
+        return assistants::respond(app, client, api, input, route).await;
     }
     let conversational = app.upstream.config.conversational;
     if let Some(intent) = crate::notes::parse(&input.text)
@@ -727,6 +735,7 @@ pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
     };
     let app = Arc::new(App {
         renderer,
+        library: library::Library::open(config.connectors.as_deref())?.map(Arc::new),
         actions: actions::Actions::open(config.connectors.as_deref())?,
         access,
         activity: dashboard::Activity::new(),
@@ -749,6 +758,7 @@ pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
         speech: Semaphore::new(1),
         firmware: Semaphore::new(1),
     });
+    library::drain(&app).await;
     let routes = Router::new()
         .route("/v1/audio/listen", get(listen))
         .route("/v1/audio/dialog", get(dialog_turn))

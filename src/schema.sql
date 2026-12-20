@@ -54,3 +54,9 @@ CREATE TABLE IF NOT EXISTS assistant_routes (
     assistant TEXT NOT NULL CHECK(assistant IN ('codex','agy','claude')),
     PRIMARY KEY(owner,thread)
 );
+
+-- Bounded local outbox for confirmed facts, drained into the mounted space.
+CREATE TABLE IF NOT EXISTS memory_outbox (
+    id TEXT PRIMARY KEY NOT NULL,
+    body TEXT NOT NULL
+);

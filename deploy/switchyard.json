@@ -2,7 +2,7 @@
   "apiVersion": "switchyard/v1alpha3",
   "kind": "Application",
   "id": "familiar",
-  "revision": 31,
+  "revision": 32,
   "role": "template",
   "name": "Familiar",
   "purpose": "Personal assistant with optional Side2 reply summaries and verbatim speech, reviewed voice corrections, confirmed Switchyard notes, queued drawings and a read-only web dashboard, scoped HTTPS conversations, optional read-only agent status with short in-memory activity history, optional SearXNG search with follow-up context, authenticated voice streaming, live captions, optional English GPU transcription and per-character Fast voices, a read-only CoreS3 update feed and stdio MCP clients. Supply the read-only release, a private initialized data directory including a TLS certificate and key and the expected binary SHA-256.",

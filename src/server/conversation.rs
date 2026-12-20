@@ -266,6 +266,10 @@ async fn execute(
             super::questions::handle(app, client, input, super::questions::Intent::Pick(option))
                 .await
         }
+        Call::RecallMemory { query } => {
+            super::library::handle(app, client, input, false, query).await
+        }
+        Call::DraftMemory { text } => super::library::handle(app, client, input, true, text).await,
         Call::AgentReply { target, verbatim } => {
             reply::read(app, client, input, target, verbatim).await
         }
