@@ -501,9 +501,12 @@ The independent activity feed still provides recent work and attention.
 With conversational routing, the agent observer and the optional reply
 connector enabled, ask “What did garden-dev say?” or ask about its
 status and then “What did it conclude?” Follow up with “Read the whole
-reply verbatim.” The last resolved session and round stay in memory for
-up to ten minutes on that identity and conversation. A new prompt, an
-ambiguous name or a change of session can prevent a read. Idle alone
+reply verbatim.” A named status answer selects that exact Side2 session
+for up to ten minutes on that identity and conversation. For example,
+“image one” and “image 1” can select `image1`. Ambiguous names, missed
+lookups and fleet summaries clear the selection. A follow-up then needs
+a name. Spoken summaries start with the agent’s name. A new prompt or
+a change of session can prevent a read. Idle alone
 doesn't establish that an agent finished successfully.
 
 Familiar checks a fresh direct snapshot before and after reading the

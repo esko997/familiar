@@ -450,34 +450,14 @@ async fn handle_turn(
             return conversation::respond(app, client, input, history, opening).await;
         }
     } else {
-        app.sessions()
-            .filter(|_| agents)
-            .and_then(|s| crate::agents::named(&s, &input.text, &previous))
-            .or_else(|| app.agents.answer(&input.text, &previous, agents))
+        app.agents
+            .local_status(app.sessions().as_ref(), &input.text, &previous, agents)
     };
     if let Some(answer) = status {
         if !agents {
             return Err(Failure::Forbidden);
         }
-        let focus = app
-            .sessions()
-            .and_then(|s| app.actions.context.resolve(client, &input, &s, &input.text));
-        let turn = store::create(
-            &app.db,
-            &client.id,
-            true,
-            input,
-            answer,
-            vec![],
-            store::Kind::Chat,
-        )
-        .await?;
-        if let Some(agent) = focus {
-            app.actions
-                .context
-                .focus(&client.id, &turn.conversation_id, &agent);
-        }
-        return Ok(turn);
+        return conversation::status_result(app, client, input, answer).await;
     }
     history.retain(|t| t["agent_status"] != true);
     chat(app, client, input, history, opening).await

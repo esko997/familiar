@@ -32,6 +32,23 @@ pub(super) fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
+fn number(word: &str) -> Option<&str> {
+    match word {
+        "zero" => Some("0"),
+        "one" => Some("1"),
+        "two" => Some("2"),
+        "three" => Some("3"),
+        "four" => Some("4"),
+        "five" => Some("5"),
+        "six" => Some("6"),
+        "seven" => Some("7"),
+        "eight" => Some("8"),
+        "nine" => Some("9"),
+        s if s.bytes().all(|b| b.is_ascii_digit()) => Some(s),
+        _ => None,
+    }
+}
+
 pub(super) struct Utterance {
     tokens: Vec<String>,
     phrase: String,
@@ -66,12 +83,26 @@ impl Utterance {
             thread threads to today too two uh um up update updates us ve waiting was we well were what when where
             which who why with work worked working would yeah you your
             terminal transcript output logs log prompt screen changes changed commits code exactly finished";
-        let mut terms: Vec<_> = self
-            .tokens
-            .iter()
-            .filter(|t| t.len() > 1 && !COMMON.split_ascii_whitespace().any(|w| w == *t))
-            .cloned()
-            .collect();
+        // Keep a spoken number attached to its label before discarding
+        // filler words. In particular, never collapse image 1 and image 2.
+        let common = |t: &str| COMMON.split_ascii_whitespace().any(|w| w == t);
+        let mut terms: Vec<String> = Vec::new();
+        let mut tokens = self.tokens.iter().peekable();
+        while let Some(token) = tokens.next() {
+            // "Side 2" is still the product name, while a numbered
+            // machine can be part of a host label.
+            if common(token) && !matches!(token.as_str(), "side" | "machine") {
+                continue;
+            }
+            let mut term = token.clone();
+            if let Some(number) = tokens.peek().and_then(|t| number(t)) {
+                term.push_str(number);
+                tokens.next();
+            }
+            if !common(&term) && (term.len() > 1 || term.bytes().all(|b| b.is_ascii_digit())) {
+                terms.push(term);
+            }
+        }
         terms.sort_unstable();
         terms.dedup();
         terms

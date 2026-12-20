@@ -90,6 +90,19 @@ async fn result(
     .await
 }
 
+pub(super) async fn status_result(
+    app: &App,
+    client: &Identity,
+    input: Ask,
+    answer: crate::agents::Status,
+) -> Result<Turn> {
+    let turn = result(app, client, input, answer.text, true, false).await?;
+    app.actions
+        .context
+        .focus(&client.id, &turn.conversation_id, answer.focus);
+    Ok(turn)
+}
+
 pub(super) async fn respond(
     app: &App,
     client: &Identity,
@@ -129,12 +142,11 @@ pub(super) async fn respond(
                     .take_while(|t| t["agent_status"] == true)
                     .filter_map(|t| t["user"].as_str())
                     .collect::<Vec<_>>();
-                if let Some(text) = app
-                    .sessions()
-                    .and_then(|s| crate::agents::named(&s, &input.text, &prior))
-                    .or_else(|| app.agents.answer(&input.text, &prior, true))
+                if let Some(answer) =
+                    app.agents
+                        .local_status(app.sessions().as_ref(), &input.text, &prior, true)
                 {
-                    return result(app, client, input, text, true, false).await;
+                    return status_result(app, client, input, answer).await;
                 }
             }
             return result(
@@ -256,33 +268,27 @@ async fn execute(
             if !client.can(Scope::Agents) {
                 return Err(Failure::Forbidden);
             }
-            let target = if let Some(t) = &target
-                && context::reference(t)
-            {
-                app.sessions()
-                    .and_then(|s| app.actions.context.resolve(client, &input, &s, t))
-                    .map(|a| format!("{} {}", a.task, a.host))
-                    .or(target)
+            let sessions = app.sessions();
+            let target = target.as_deref().unwrap_or("").trim();
+            let answer = if !target.is_empty() && context::reference(target) {
+                match sessions
+                    .as_ref()
+                    .and_then(|s| app.actions.context.resolve(client, &input, s, target))
+                {
+                    Some(agent) => crate::agents::Status::session(&agent),
+                    None => crate::agents::Status {
+                        text: "Which Side2 agent do you mean?".into(),
+                        focus: None,
+                    },
+                }
             } else {
-                target
+                app.agents.filtered(
+                    sessions.as_ref(),
+                    filter.as_deref().unwrap_or("summary"),
+                    target,
+                )?
             };
-            let text = app.agents.filtered(
-                app.sessions().as_ref(),
-                filter.as_deref().unwrap_or("summary"),
-                target.as_deref().unwrap_or("").trim(),
-            )?;
-            let agent = app.sessions().and_then(|s| {
-                app.actions
-                    .context
-                    .resolve(client, &input, &s, target.as_deref()?)
-            });
-            let turn = result(app, client, input, text, true, false).await?;
-            if let Some(a) = agent {
-                app.actions
-                    .context
-                    .focus(&client.id, &turn.conversation_id, &a);
-            }
-            Ok(turn)
+            status_result(app, client, input, answer).await
         }
         Call::WatchAgent { target } => {
             if target.trim().is_empty() || target.len() > 256 {

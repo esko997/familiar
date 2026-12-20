@@ -12,7 +12,13 @@ pub(super) async fn read(
     if !client.can(Scope::Agents) || client.group() != "owner" {
         return Err(Failure::Forbidden);
     }
+    let clear = || {
+        if let Some(thread) = &input.conversation_id {
+            app.actions.context.focus(&client.id, thread, None);
+        }
+    };
     let Some(view) = app.sessions() else {
+        clear();
         return result(
             app,
             client,
@@ -25,6 +31,7 @@ pub(super) async fn read(
     };
     let target = target.as_deref().unwrap_or("");
     let Some(agent) = app.actions.context.resolve(client, &input, &view, target) else {
+        clear();
         return result(
             app,
             client,
@@ -36,6 +43,7 @@ pub(super) async fn read(
         )
         .await;
     };
+    let mut selected = Some(agent.identity.clone());
     let mut verbatim = false;
     let text = if agent.state != "idle" {
         format!(
@@ -58,7 +66,9 @@ pub(super) async fn read(
                 match tokio::time::timeout(Duration::from_secs(20), app.upstream.complete(request))
                     .await
                 {
-                    Ok(Ok(summary)) if !summary.contains("<tool_call") => summary,
+                    Ok(Ok(summary)) if !summary.contains("<tool_call") => {
+                        format!("From {}. {summary}", agent.task)
+                    }
                     _ => "I found the reply but couldn't summarize it. I can read it verbatim."
                         .into(),
                 }
@@ -68,6 +78,7 @@ pub(super) async fn read(
                 agent.task
             ),
             Ok(Err(crate::observer::agent_api::Problem::Conflict)) => {
+                selected = None;
                 "The session or round changed. Please check the agent again.".into()
             }
             _ => format!(
@@ -80,6 +91,6 @@ pub(super) async fn read(
     turn.verbatim = verbatim;
     app.actions
         .context
-        .focus(&client.id, &turn.conversation_id, &agent);
+        .focus(&client.id, &turn.conversation_id, selected);
     Ok(turn)
 }

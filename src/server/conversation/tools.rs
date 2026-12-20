@@ -266,7 +266,7 @@ impl Catalog {
         let now = jiff::Timestamp::now().to_zoned_datetime(upstream.zone.clone());
         let mut messages = messages(history, input, &now.strftime("%A %F %H:%M %:z").to_string());
         if self.focused {
-            messages.insert(1,json!({"role":"system","content":"This conversation has a recently referenced Side2 agent. For follow-ups about its answer, use agent_reply without a target. For instructions to it, set draft_message name to it. For unrelated questions ignore this context."}));
+            messages.insert(1,json!({"role":"system","content":"This conversation has a recently referenced Side2 agent. Always use the current spoken name or location if provided. Only for an unnamed follow-up about its answer, use agent_reply without a target. For instructions to it, set draft_message name to it. For unrelated questions ignore this context."}));
         }
         if self.draft.is_some() {
             messages[0]["content"] = json!(

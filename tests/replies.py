@@ -3,6 +3,7 @@
 import http.server
 import json
 import os
+import secrets
 import shutil
 import socketserver
 import ssl
@@ -47,25 +48,31 @@ class Reader(socketserver.ThreadingMixIn, Side2):
             rid = cmd.pop("id")
             if cmd["type"] == "agent.snapshot":
                 payload = self.handle_rpc(cmd)
+                payload["spaces"].append({"space_id": "4", "name": "green-house"})
+                payload["tabs"].append(
+                    {"space_id": "4", "tab_id": "7", "title": "pictures"}
+                )
                 if subscribed and self.changed:
                     payload = dict(payload, sessions=[session("9", "replacement")])
             elif cmd["type"] == "transcript.subscribe":
+                sid = cmd["session_id"]
+                assert sid in {"9", "12", "13"}
                 assert read and cmd == {
                     "type": "transcript.subscribe",
-                    "session_id": "9",
+                    "session_id": sid,
                     "limit": 4,
                 }
                 self.reads += 1
                 subscribed = True
                 payload = {
                     "host": "hub",
-                    "session_id": "9",
+                    "session_id": sid,
                     "entries": [
                         {"role": "user", "markdown": "private question"},
                         {"role": "tool", "tool_result": SENTINEL},
                         {
                             "role": "assistant",
-                            "markdown": FULL,
+                            "markdown": FULL if sid == "9" else f"Reply from {sid}",
                             "status": "complete",
                             "truncated_line": False,
                         },
@@ -96,6 +103,13 @@ def tool(method, **kwargs):
 
 def check(root, base, side, reader):
     guest = setup(root, base, side)
+    publisher = secrets.token_hex(32)
+    registry = root / "devices.json"
+    devices = json.loads(registry.read_text())
+    devices.append(
+        {"token": publisher, "identity": {"id": "feed", "scopes": ["publish"]}}
+    )
+    registry.write_text(json.dumps(devices))
     cfg = root / "connectors"
     url = f"wss://127.0.0.1:{reader.server_port}/v2"
     (cfg / "observer.json").write_text(
@@ -112,7 +126,14 @@ def check(root, base, side, reader):
     tls.load_cert_chain(ENV["FAMILIAR_TLS_CERT"], ENV["FAMILIAR_TLS_KEY"])
     reader.socket = tls.wrap_socket(reader.socket, server_side=True)
     reader.local.extend(
-        [session("10", "Light", ready=False), session("11", "Sprout", ready=False)]
+        [
+            session("10", "Light", ready=False),
+            session("11", "Sprout", ready=False),
+            dict(session("12", "image1"), space_id="4", tab_id="7"),
+            session("13", "image2"),
+            session("14", "Twin"),
+            session("15", "Twin"),
+        ]
     )
     threading.Thread(target=reader.serve_forever, daemon=True).start()
     listen_fixture(root)
@@ -127,7 +148,7 @@ def check(root, base, side, reader):
             {"finish_reason": "stop", "message": {"content": "The lights are on."}},
         ]
         reply = request(TURNS, {"text": "What did Garden Dev say?"})
-        assert reply["text"] == "The lights are on.", reply
+        assert reply["text"] == "From garden-dev. The lights are on.", reply
         assert reader.reads == 1 and "tools" not in Model.requests[-1]
         assert "No changes" in str(Model.requests[-1]) and SENTINEL not in str(
             Model.requests
@@ -174,6 +195,79 @@ def check(root, base, side, reader):
                     size += len(audio)
             assert " ".join(" ".join(segments).split()) == " ".join(FULL.split())
             assert size > 2 * 1024 * 1024
+        request(
+            "/v1/agents",
+            {
+                "hosts": ["hub"],
+                "offline": 0,
+                "agents": [
+                    {
+                        "host": "hub",
+                        "project": "green-house",
+                        "task": "image1",
+                        "state": "idle",
+                        "needs_input": False,
+                    },
+                    {
+                        "host": "hub",
+                        "project": "orchid",
+                        "task": "image2",
+                        "state": "idle",
+                        "needs_input": False,
+                    },
+                ],
+            },
+            method="PUT",
+            token=publisher,
+            code=204,
+        )
+
+        def follow_up(text):
+            return request(
+                TURNS, {"text": text, "conversation_id": reply["conversation_id"]}
+            )["text"]
+
+        def read_it():
+            choose("agent_reply", verbatim=True)
+            return follow_up("Read its reply verbatim.")
+
+        # The exact session must travel with the answer, including when
+        # the next turn contains no label and no trace of the last reply.
+        choose("agent_reply", target="garden dev", verbatim=True)
+        assert follow_up("What did Garden Dev say?") == FULL
+        calls = len(Model.requests)
+        assert "image1" in follow_up(
+            "Can you please check on the green house image 1 agent please?"
+        )
+        assert len(Model.requests) == calls
+        assert read_it() == "Reply from 12"
+
+        for target, sid in [
+            ("image two", "13"),
+            ("image 1", "12"),
+            ("image2", "13"),
+            ("green house", "12"),
+        ]:
+            choose("agent_status", target=target)
+            assert "image" in follow_up("Check in on " + target)
+            assert read_it() == f"Reply from {sid}"
+
+        for target in ["Twin", "image 3", "all"]:
+            choose("agent_reply", target="image one", verbatim=True)
+            assert follow_up("What did image one say?") == "Reply from 12"
+            reads = reader.reads
+            choose("agent_status", target=target)
+            answer = follow_up("Check in on " + target)
+            if target == "Twin":
+                assert "2 matching" in answer
+            assert "Which Side2 agent" in read_it()
+            assert reader.reads == reads
+
+        choose("agent_reply", target="image two", verbatim=True)
+        assert follow_up("Read image two's reply") == "Reply from 13"
+        choose("agent_reply", target="Twin")
+        assert "Which Side2 agent" in follow_up("What did Twin say?")
+        assert "Which Side2 agent" in read_it()
         choose("draft_launch", task="keep the lights on")
         missing = request(TURNS, {"text": "Start a new agent to keep the lights on."})
         assert "?" in missing["text"] and "action_id" not in missing

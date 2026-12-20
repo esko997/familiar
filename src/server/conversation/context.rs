@@ -38,8 +38,15 @@ fn remember<T: Send + 'static>(
     });
 }
 impl Context {
-    pub fn focus(&self, owner: &str, thread: &str, agent: &Agent) {
-        remember(&self.focus, owner, thread, agent.identity.clone(), 600);
+    pub fn focus(&self, owner: &str, thread: &str, selected: Option<Ref>) {
+        if let Some(id) = selected {
+            remember(&self.focus, owner, thread, id, 600);
+        } else {
+            self.focus
+                .lock()
+                .unwrap()
+                .retain(|key, (id, _, _)| key != owner || id != thread);
+        }
     }
     pub(super) fn focus_id(&self, owner: &str, thread: &str) -> Option<Ref> {
         let map = self.focus.lock().unwrap();

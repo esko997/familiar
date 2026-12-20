@@ -9,6 +9,43 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The displayed status and the pointer for "what did it say?" must
+/// come from the same observations. Never reparse the user's question.
+pub struct Status {
+    pub text: String,
+    pub focus: Option<crate::observer::Identity>,
+}
+
+impl Status {
+    fn plain(text: String) -> Self {
+        Self { text, focus: None }
+    }
+
+    pub fn session(a: &crate::observer::Agent) -> Self {
+        let state = match a.state.as_str() {
+            "unknown" => "has no reported state".to_string(),
+            "exited" => "has exited".into(),
+            other => format!("is {other}"),
+        };
+        Self {
+            text: format!(
+                "{} {state} on {}, in {} under {}.",
+                a.task, a.host, a.tab, a.project
+            ),
+            focus: Some(a.identity.clone()),
+        }
+    }
+}
+
+// Normalize each label separately, so a number cannot attach to the
+// previous field (for example a project preceding a numeric tab).
+fn labels(fields: &[&str]) -> Vec<String> {
+    fields
+        .iter()
+        .flat_map(|f| intent::Utterance::new(f).terms())
+        .collect()
+}
+
 const WINDOW: Duration = Duration::from_secs(30 * 60);
 const TTL: Duration = Duration::from_secs(30);
 /// Match an entire spoken shell name and optional location. Do not choose
@@ -24,7 +61,7 @@ fn matching<'a>(
         .iter()
         .filter(|a| {
             let task = intent::Utterance::new(&a.task).terms();
-            let context = words(&format!("{} {} {} {}", a.host, a.project, a.tab, a.task));
+            let context = labels(&[&a.host, &a.project, &a.tab, &a.task]);
             !task.is_empty()
                 && task.iter().all(|t| terms.contains(t))
                 && terms.iter().all(|t| context.contains(t))
@@ -32,12 +69,7 @@ fn matching<'a>(
         .collect()
 }
 
-pub fn named(s: &crate::observer::Snapshot, text: &str, prior: &[&str]) -> Option<String> {
-    let q = Question::parse(text, prior)?;
-    named_question(s, &q)
-}
-
-fn named_question(s: &crate::observer::Snapshot, q: &Question) -> Option<String> {
+fn named_question(s: &crate::observer::Snapshot, q: &Question) -> Option<Status> {
     if q.others || !matches!(q.kind, Kind::Summary | Kind::Details) {
         return None;
     }
@@ -45,25 +77,16 @@ fn named_question(s: &crate::observer::Snapshot, q: &Question) -> Option<String>
     match matches.as_slice() {
         [] => None,
         [a] => {
-            let state = match a.state.as_str() {
-                "unknown" => "has no reported state".to_string(),
-                "exited" => "has exited".into(),
-                other => format!("is {other}"),
-            };
-            let detail = if q.kind == Kind::Details {
-                " I can see status and labels only."
-            } else {
-                ""
-            };
-            Some(format!(
-                "{} {state} on {}, in {} under {}.{detail}",
-                a.task, a.host, a.tab, a.project
-            ))
+            let mut status = Status::session(a);
+            if q.kind == Kind::Details {
+                status.text.push_str(" I can see status and labels only.");
+            }
+            Some(status)
         }
-        many => Some(format!(
+        many => Some(Status::plain(format!(
             "I found {} matching agents. Please include the host, project, or tab.",
             many.len()
-        )),
+        ))),
     }
 }
 
@@ -161,7 +184,7 @@ impl Feed {
         sessions: Option<&crate::observer::Snapshot>,
         text: &str,
         prior: &[&str],
-    ) -> Option<String> {
+    ) -> Option<Status> {
         let q = Question::parse(text, prior)?;
         if q.others {
             return None;
@@ -197,7 +220,7 @@ impl Feed {
                     return None;
                 }
             }
-            Some(s.summary(&q))
+            Some(Status::plain(s.summary(&q)))
         })
     }
 
@@ -208,7 +231,7 @@ impl Feed {
         sessions: Option<&crate::observer::Snapshot>,
         filter: &str,
         target: &str,
-    ) -> Result<String> {
+    ) -> Result<Status> {
         let kind = match filter {
             "summary" | "" => Kind::Summary,
             "working" => Kind::Working,
@@ -222,36 +245,72 @@ impl Feed {
         };
         let terms = intent::Utterance::new(target).terms();
         if !target.is_empty() && !target.eq_ignore_ascii_case("all") && terms.is_empty() {
-            return Ok("Which agent or project did you mean?".into());
+            return Ok(Status::plain("Which agent or project did you mean?".into()));
         }
         let q = Question {
             kind,
             terms,
             others: false,
         };
-        Ok(sessions
-            .and_then(|s| named_question(s, &q))
-            .unwrap_or_else(|| {
-                self.read(|view| view.map_or_else(|| UNAVAILABLE.into(), |(s, _)| s.summary(&q)))
-            }))
+        Ok(self.status(sessions, &q))
     }
 
-    // Resolve status requests here. Never send snapshots to chat or search.
-    pub fn answer(&self, text: &str, prior: &[&str], allowed: bool) -> Option<String> {
-        let question = Question::parse(text, prior)?;
+    fn status(&self, sessions: Option<&crate::observer::Snapshot>, q: &Question) -> Status {
+        if let Some(answer) = sessions.and_then(|s| named_question(s, q)) {
+            return answer;
+        }
+        self.read(|view| {
+            let Some((feed, _)) = view else {
+                return Status::plain(UNAVAILABLE.into());
+            };
+            // The aggregate feed has no session IDs. Only bind a unique
+            // complete label match, verified against the live observer.
+            let mut status = Status::plain(feed.summary(q));
+            if q.kind == Kind::Summary
+                && !q.others
+                && !q.terms.is_empty()
+                && let Some(s) = sessions
+                && let (matches, false) = feed.match_agents(&q.terms)
+                && let [only] = matches.as_slice()
+                && let [live] = group_targets_by_terms(s, &q.terms, false).as_slice()
+                && only.key()
+                    == (
+                        live.host.as_str(),
+                        live.project.as_str(),
+                        live.task.as_str(),
+                    )
+            {
+                status.focus = Some(live.identity.clone());
+            }
+            status
+        })
+    }
+
+    pub fn local_status(
+        &self,
+        sessions: Option<&crate::observer::Snapshot>,
+        text: &str,
+        prior: &[&str],
+        allowed: bool,
+    ) -> Option<Status> {
+        let q = Question::parse(text, prior)?;
         if !allowed {
-            return Some("This device doesn't have access to agent status.".into());
+            return Some(Status::plain(
+                "This device doesn't have access to agent status.".into(),
+            ));
         }
-        if question.kind == Kind::Control {
-            return Some(
+        if q.kind == Kind::Control {
+            return Some(Status::plain(
                 "I can't perform that Side2 action as requested. Nothing was sent.".into(),
-            );
+            ));
         }
-        Some(
-            self.read(|view| {
-                view.map_or_else(|| UNAVAILABLE.into(), |(s, _)| s.summary(&question))
-            }),
-        )
+        Some(self.status(sessions, &q))
+    }
+
+    #[cfg(test)]
+    fn answer(&self, text: &str, prior: &[&str], allowed: bool) -> Option<String> {
+        self.local_status(None, text, prior, allowed)
+            .map(|answer| answer.text)
     }
 }
 const UNAVAILABLE: &str = "I don't have a current Side2 update. Please try again shortly.";
@@ -348,7 +407,7 @@ impl Snapshot {
         let mut matches = Vec::new();
         let mut possible = Vec::new();
         for a in &self.agents {
-            let labels = words(&format!("{} {} {}", a.project, a.task, a.host));
+            let labels = labels(&[&a.project, &a.task, &a.host]);
             let matches_word = |word: &str| {
                 labels
                     .iter()
@@ -662,6 +721,7 @@ mod tests {
         assert!(
             f.quick_answer(None, named, &[])
                 .unwrap()
+                .text
                 .contains("Pocket-dev")
         );
         for phrase in [
@@ -813,10 +873,17 @@ pub fn group_targets<'a>(
         words(target).join(" ").as_str(),
         "all" | "all agents" | "all running agents" | "all working agents"
     );
+    group_targets_by_terms(s, &terms, all)
+}
+fn group_targets_by_terms<'a>(
+    s: &'a crate::observer::Snapshot,
+    terms: &[String],
+    all: bool,
+) -> Vec<&'a crate::observer::Agent> {
     s.agents
         .iter()
         .filter(|a| {
-            let labels = words(&format!("{} {} {} {}", a.host, a.project, a.tab, a.task));
+            let labels = labels(&[&a.host, &a.project, &a.tab, &a.task]);
             all || (!terms.is_empty() && terms.iter().all(|t| labels.contains(t)))
         })
         .collect()

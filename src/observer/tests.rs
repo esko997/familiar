@@ -199,29 +199,53 @@ fn named_question_resolves_fresh_agent_and_does_not_guess_between_hosts() {
         at: Instant::now(),
     };
     let q = "What's going on with the agent shell pocket-dev?";
+    let feed = crate::agents::Feed::default();
     assert!(
-        crate::agents::named(&s, q, &[])
+        feed.local_status(Some(&s), q, &[], true)
             .unwrap()
+            .text
             .contains("working on lab")
     );
     assert!(
-        crate::agents::named(&s, "Is it still working?", &[q])
+        feed.local_status(Some(&s), "Is it still working?", &[q], true)
             .unwrap()
+            .text
             .contains("esp32")
     );
-    assert!(crate::agents::named(&s, "Tell the pocket dev agent to stop", &[]).is_none());
+    assert!(
+        feed.local_status(Some(&s), "Tell the pocket dev agent to stop", &[], true)
+            .unwrap()
+            .focus
+            .is_none()
+    );
+    let selected = feed
+        .quick_answer(Some(&s), "How is the Side 2 pocket-dev agent?", &[])
+        .unwrap();
+    assert_eq!(selected.focus.as_ref(), Some(&a.identity));
     s.agents.push(Agent {
         host: "workshop".into(),
+        identity: Identity {
+            peer: "workshop".into(),
+            ..a.identity.clone()
+        },
         ..a
     });
+    assert!(feed.quick_answer(Some(&s), q, &[]).unwrap().focus.is_none());
     assert!(
-        crate::agents::named(&s, q, &[])
+        feed.local_status(Some(&s), q, &[], true)
             .unwrap()
+            .text
             .contains("2 matching")
     );
     assert!(
-        crate::agents::named(&s, "How is the pocket-dev agent on workshop?", &[])
-            .unwrap()
-            .contains("on workshop")
+        feed.local_status(
+            Some(&s),
+            "How is the pocket-dev agent on workshop?",
+            &[],
+            true
+        )
+        .unwrap()
+        .text
+        .contains("on workshop")
     );
 }
