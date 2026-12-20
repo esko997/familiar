@@ -9,6 +9,7 @@
 struct ActionTicket {
   char id[37];
   uint32_t received;
+  bool editable;
 
   static bool valid(const char *s) {
     if (!s || strlen(s) != 36)
@@ -34,7 +35,7 @@ struct ActionTicket {
 // preview appeared, a double tap on More or a drag between keys can't submit.
 class ReviewButtons {
 public:
-  enum class Key { None, Secondary, Primary };
+  enum class Key { None, Secondary, Primary, Edit };
   static constexpr int top = 182, height = 50;
   static constexpr int left = 8, leftWidth = 128, right = 152, rightWidth = 160;
 
@@ -48,19 +49,27 @@ public:
       const Key result = pressed;
       pressed = Key::None;
       armed = now - shown >= 500;
-      return result;
+      return result == Key::Edit ? Key::None : result;
     }
     const Key key = hit(x, y);
     if (fresh) {
       pressed = armed ? key : Key::None;
+      started = now;
       armed = false;
     } else if (key != pressed)
       pressed = Key::None;
+    if (pressed == Key::Edit && now - started >= 360) {
+      pressed = Key::None;
+      return Key::Edit;
+    }
     return Key::None;
   }
 
 private:
+  uint32_t started = 0;
   static Key hit(int x, int y) {
+    if (x >= 0 && x < 320 && y >= 0 && y < top - 8)
+      return Key::Edit;
     if (y < top || y >= top + height)
       return Key::None;
     if (x >= left && x < left + leftWidth)

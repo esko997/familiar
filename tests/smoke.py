@@ -143,7 +143,7 @@ class Stub(http.server.BaseHTTPRequestHandler):
             buf = io.BytesIO()
             with wave.open(buf, "wb") as w:
                 w.setparams((1, 2, 24000, 0, "NONE", "NONE"))
-                w.writeframes(bytes(400))
+                w.writeframes(bytes(getattr(self, "samples_size", 400)))
             body = buf.getvalue()
         elif self.path == "/v1/audio/transcriptions":
             assert b"RIFF" in data and b'name="file"' in data
@@ -575,7 +575,7 @@ def check_spoken():
     )
 
 
-def check_listen(base, folder):
+def listen_fixture(folder):
     # Simulate a partial that must never be forwarded, and a failed GPU.
     speech = folder / "speech"
     for name in ["listen", "piper", "gpu"]:
@@ -599,6 +599,65 @@ while size := sys.stdin.buffer.read(4):
 """)
     helper.chmod(0o700)
     ENV["FAMILIAR_SPEECH_DIR"] = str(speech)
+    return speech
+
+
+@contextlib.contextmanager
+def listen(path):
+    url = urllib.parse.urlsplit(ENV["FAMILIAR_URL"])
+    token = Path(ENV["FAMILIAR_TOKEN_FILE"]).read_text().strip()
+    auth = f"Authorization: Bearer {token}\r\n"
+    headers = (
+        "GET /v1/audio/listen HTTP/1.1\r\n"
+        f"Host: {url.netloc}\r\n"
+        "Connection: Upgrade\r\nUpgrade: websocket\r\n"
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+        f"Sec-WebSocket-Version: 13\r\n{auth}\r\n"
+    )
+    sock = socket.create_connection((url.hostname, url.port), timeout=5)
+    if url.scheme == "https":
+        ctx = ssl.create_default_context(cafile=ENV["FAMILIAR_CA_CERT"])
+        sock = ctx.wrap_socket(sock, server_hostname=url.hostname)
+    with sock, sock.makefile("rb") as stream:
+        sock.sendall(headers.replace("/listen ", f"/{path} ").encode())
+        assert stream.readline().startswith(b"HTTP/1.1 101 ")
+        while stream.readline().strip():
+            pass
+
+        def frame(op, body):
+            n = len(body)
+            header = (
+                bytes([op, 128 + n])
+                if n < 126
+                else bytes([op, 254]) + n.to_bytes(2, "big")
+            )
+            mask = os.urandom(4)
+            sock.sendall(
+                header + mask + bytes(k ^ mask[i % 4] for i, k in enumerate(body))
+            )
+
+        frame(130, bytes(5120))
+        assert stream.read(13) == b"\x81\x0bPsearch now"
+        frame(130, bytes(5120))
+        frame(130, bytes(5120))
+        frame(129, b"end")
+        assert stream.read(13) == b"\x81\x0bFmock voice"
+
+        def read():
+            kind, size = stream.read(2)
+            assert kind in (129, 130) and size <= 126
+            if size == 126:
+                size = int.from_bytes(stream.read(2), "big")
+            assert size <= 8192
+            payload = stream.read(size)
+            assert len(payload) == size
+            return payload if kind == 130 else payload.decode()
+
+        yield lambda obj: frame(129, json.dumps(obj).encode()), read
+
+
+def check_listen(base, folder):
+    speech = listen_fixture(folder)
     dashboard = secrets.token_hex(32)
     config = folder / "dashboard.json"
     config.write_text(
@@ -632,64 +691,9 @@ while size := sys.stdin.buffer.read(4):
         with wave.open(io.BytesIO(response)) as wav:
             assert wav.getframerate() == 22050 and wav.readframes(1) == bytes(2)
         request("/v1/audio/listen", token=False, code=401)
-        url = urllib.parse.urlsplit(ENV["FAMILIAR_URL"])
-        token = Path(ENV["FAMILIAR_TOKEN_FILE"]).read_text().strip()
-        auth = f"Authorization: Bearer {token}\r\n"
-        headers = (
-            "GET /v1/audio/listen HTTP/1.1\r\n"
-            f"Host: {url.netloc}\r\n"
-            "Connection: Upgrade\r\nUpgrade: websocket\r\n"
-            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
-            f"Sec-WebSocket-Version: 13\r\n{auth}\r\n"
-        )
         calls = len(Stub.calls), len(Stub.queries), len(Stub.plans)
         before = request("/v1/conversations")
         request("/v1/audio/dialog", token=False, code=401)
-
-        @contextlib.contextmanager
-        def listen(path):
-            sock = socket.create_connection((url.hostname, url.port), timeout=5)
-            if url.scheme == "https":
-                ctx = ssl.create_default_context(cafile=ENV["FAMILIAR_CA_CERT"])
-                sock = ctx.wrap_socket(sock, server_hostname=url.hostname)
-            with sock, sock.makefile("rb") as stream:
-                sock.sendall(headers.replace("/listen ", f"/{path} ").encode())
-                assert stream.readline().startswith(b"HTTP/1.1 101 ")
-                while stream.readline().strip():
-                    pass
-
-                def frame(op, body):
-                    n = len(body)
-                    header = (
-                        bytes([op, 128 + n])
-                        if n < 126
-                        else bytes([op, 254]) + n.to_bytes(2, "big")
-                    )
-                    mask = os.urandom(4)
-                    sock.sendall(
-                        header
-                        + mask
-                        + bytes(k ^ mask[i % 4] for i, k in enumerate(body))
-                    )
-
-                frame(130, bytes(5120))
-                assert stream.read(13) == b"\x81\x0bPsearch now"
-                frame(130, bytes(5120))
-                frame(130, bytes(5120))
-                frame(129, b"end")
-                assert stream.read(13) == b"\x81\x0bFmock voice"
-
-                def read():
-                    kind, size = stream.read(2)
-                    assert kind in (129, 130) and size <= 126
-                    if size == 126:
-                        size = int.from_bytes(stream.read(2), "big")
-                    assert size <= 8192
-                    payload = stream.read(size)
-                    assert len(payload) == size
-                    return payload if kind == 130 else payload.decode()
-
-                yield lambda obj: frame(129, json.dumps(obj).encode()), read
 
         with listen("listen"):
             pass
@@ -768,9 +772,6 @@ while size := sys.stdin.buffer.read(4):
         )
     ENV["FAMILIAR_CONVERSATIONAL"] = "true"
     with daemon(base, folder):
-        old_url = url
-        url = urllib.parse.urlsplit(ENV["FAMILIAR_URL"])
-        headers = headers.replace(old_url.netloc, url.netloc)
         count = Stub.lines.count("One moment.")
         for slow in (False, True, True):
             if slow:

@@ -64,6 +64,8 @@ enum Action {
         conversation: Option<String>,
         #[arg(long)]
         request_id: Option<String>,
+        #[arg(long)]
+        revise_id: Option<String>,
     },
     /// List recent conversations.
     List,
@@ -183,10 +185,17 @@ pub struct Ask {
     /// Optional unique retry key. Reuse only with the exact same input.
     #[serde(default)]
     request_id: Option<String>,
+    /// Replace this pending proposal within the same conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revise_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct Turn {
+    #[serde(skip)]
+    verbatim: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    editable: bool,
     conversation_id: String,
     turn_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -273,12 +282,14 @@ async fn main() -> Result<()> {
             text,
             conversation,
             request_id,
+            revise_id,
         } => serde_json::to_value(
             client
                 .ask(&self::Ask {
                     text,
                     conversation_id: conversation,
                     request_id,
+                    revise_id,
                 })
                 .await?,
         )?,

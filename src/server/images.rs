@@ -127,6 +127,7 @@ pub(super) async fn create(
 ) -> Result<(StatusCode, Json<crate::Turn>)> {
     validate(&d.prompt)?;
     let ask = crate::Ask {
+        revise_id: None,
         text: format!("Draw a picture of {}", d.prompt.trim()),
         request_id: d.request_id,
         conversation_id: None,
@@ -134,7 +135,7 @@ pub(super) async fn create(
     if description(&ask.text).is_none() {
         return Err(Failure::BadInput);
     }
-    let turn = super::turn(&app, &client, ask, None).await?;
+    let turn = super::handle_turn(&app, &client, ask, None, true).await?;
     Ok((StatusCode::ACCEPTED, Json(turn)))
 }
 

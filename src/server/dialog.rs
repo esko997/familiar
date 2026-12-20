@@ -44,6 +44,9 @@ struct Speak {
     voice: String,
     conversation_id: Option<String>,
     request_id: Option<String>,
+    revise_id: Option<String>,
+    #[serde(default)]
+    streaming: bool,
 }
 
 pub(super) async fn run(
@@ -69,7 +72,7 @@ pub(super) async fn run(
     let result = tokio::select! {
         biased;
         _ = disconnected => return,
-        value = timeout(Duration::from_secs(90), reply(app,&client, &mut out, cmd, text, event)) => value,
+        value = timeout(Duration::from_secs(if cmd.streaming {1800} else {90}), reply(app,&client, &mut out, cmd, text, event)) => value,
     };
     event.outcome = match &result {
         Ok(Ok(())) if event.degraded => "degraded",
@@ -84,7 +87,7 @@ pub(super) async fn run(
 }
 
 async fn send(out: &mut Sender, msg: Message) -> Result<()> {
-    timeout(Duration::from_secs(6), out.send(msg))
+    timeout(Duration::from_secs(18), out.send(msg))
         .await
         .map_err(|_| Failure::Timeout)?
         .map_err(|_| Failure::Unavailable)
@@ -189,6 +192,7 @@ async fn reply(
         text,
         conversation_id: cmd.conversation_id,
         request_id: cmd.request_id,
+        revise_id: cmd.revise_id,
     };
     let (tx, mut rx) = oneshot::channel::<String>();
     let mut playback = Playback {
@@ -224,10 +228,21 @@ async fn reply(
     // A complete opening sentence can be audible before the model finishes.
     // Only turn() commits history, and only after successful model completion.
     let (answer, early) = tokio::try_join!(turn(app, client, ask, Some(tx)), opening)?;
-    let text = spoken::passage(&answer.text);
+    let long = answer.verbatim && cmd.streaming;
+    if long {
+        playback.remaining = 96 * 1024 * 1024 - 256 * 1024;
+    }
+    let text = if answer.verbatim && !long && answer.text.len() > 450 {
+        "This reply needs a streaming device. Please update Familiar or ask for a summary.".into()
+    } else if answer.verbatim {
+        answer.text[..answer.text.floor_char_boundary(450)].to_owned()
+    } else {
+        spoken::passage(&answer.text)
+    };
     let mut meta = json!({"text":text,"conversation_id":answer.conversation_id});
     if let Some(id) = &answer.action_id {
         meta["action_id"] = json!(id);
+        meta["editable"] = json!(answer.editable);
         meta["action_preview"] = json!(answer.action_preview);
     }
     if let Some(id) = &answer.image_id {
@@ -243,12 +258,20 @@ async fn reply(
             playback.event.degraded = true;
             ""
         }
+        None if long => answer.text.trim(),
         None => &text,
     };
     while !rest.is_empty() {
-        let cut = spoken::split(rest);
+        let cut = if long {
+            spoken::segment(rest)
+        } else {
+            spoken::split(rest)
+        };
         if !playback.line(&rest[..cut]).await? {
             playback.event.degraded = true;
+            if long {
+                return Err(Failure::Upstream);
+            }
             break;
         }
         rest = rest[cut..].trim_start();

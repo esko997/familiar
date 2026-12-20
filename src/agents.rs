@@ -804,6 +804,24 @@ mod tests {
     }
 }
 
+pub fn group_targets<'a>(
+    s: &'a crate::observer::Snapshot,
+    target: &str,
+) -> Vec<&'a crate::observer::Agent> {
+    let terms = intent::Utterance::new(target).terms();
+    let all = matches!(
+        words(target).join(" ").as_str(),
+        "all" | "all agents" | "all running agents" | "all working agents"
+    );
+    s.agents
+        .iter()
+        .filter(|a| {
+            let labels = words(&format!("{} {} {} {}", a.host, a.project, a.tab, a.task));
+            all || (!terms.is_empty() && terms.iter().all(|t| labels.contains(t)))
+        })
+        .collect()
+}
+
 pub fn targets<'a>(
     s: &'a crate::observer::Snapshot,
     target: &str,

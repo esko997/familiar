@@ -1,5 +1,7 @@
 //! Native calls describe one intent. All resolution, access checks, review,
 //! execution and replies about live state remain with the existing handlers.
+mod context;
+mod reply;
 mod tools;
 use super::{App, Failure, Identity, Result, Scope, actions, images, watch};
 use crate::{
@@ -7,8 +9,10 @@ use crate::{
     dispatch::{self, workspace},
     notes, spoken, store,
 };
+pub(super) use context::Context;
 use serde_json::Value;
-use tools::{Call, Catalog, Decision, Launch};
+pub(super) use tools::Call;
+use tools::{Catalog, Decision, Launch};
 
 fn private_command(text: &str) -> bool {
     dispatch::parse(text).is_some()
@@ -90,10 +94,18 @@ pub(super) async fn respond(
     app: &App,
     client: &Identity,
     input: Ask,
-    mut history: Vec<Value>,
+    history: Vec<Value>,
     opening: Option<spoken::Opening>,
 ) -> Result<Turn> {
-    let catalog = Catalog::for_request(app, client, &input.text);
+    if let Some(call) = app.actions.context.continuation(&client.id, &input) {
+        return update(app, client, input, call).await;
+    }
+    let mut catalog = Catalog::for_request(app, client, &input.text);
+    catalog.focused = client.can(Scope::Agents)
+        && input
+            .conversation_id
+            .as_ref()
+            .is_some_and(|id| app.actions.context.focus_id(&client.id, id).is_some());
     let answer = tokio::time::timeout(
         std::time::Duration::from_secs(app.upstream.config.timeout.min(20)),
         catalog.decide(app, &history, &input.text),
@@ -136,17 +148,141 @@ pub(super) async fn respond(
             .await;
         }
     };
+    let call = if matches!(call, Call::FindAgents {}) {
+        let Some(s) = app.sessions() else {
+            return result(
+                app,
+                client,
+                input,
+                "I can't get fresh agent labels right now.".into(),
+                false,
+                true,
+            )
+            .await;
+        };
+        let labels:Vec<_>=s.agents.iter().take(64).map(|a|serde_json::json!({"name":a.task,"host":a.host,"project":a.project,"tab":a.tab,"state":a.state})).collect();
+        let catalog =
+            Catalog::for_request(app, client, &input.text).after_lookup(Value::Array(labels));
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(12),
+            catalog.decide(app, &[], &input.text),
+        )
+        .await
+        {
+            Ok(Ok(Decision::Tool(next))) => next,
+            _ => {
+                return result(
+                    app,
+                    client,
+                    input,
+                    "Which Side2 agent or project do you mean?".into(),
+                    false,
+                    true,
+                )
+                .await;
+            }
+        }
+    } else {
+        call
+    };
+    apply(app, client, input, history, opening, call).await
+}
+
+pub(super) async fn revise(app: &App, client: &Identity, input: Ask) -> Result<Turn> {
+    let call = app.actions.edit(&client.id, &input)?;
+    update(app, client, input, call).await
+}
+
+async fn update(app: &App, client: &Identity, input: Ask, old: Call) -> Result<Turn> {
+    let catalog = Catalog::for_request(app, client, &input.text).edit(&old)?;
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        catalog.decide(app, &[], &input.text),
+    )
+    .await
+    {
+        Ok(Ok(Decision::Tool(call))) => apply(app, client, input, vec![], None, call).await,
+        _ => {
+            result(
+                app,
+                client,
+                input,
+                "I dropped the draft. Nothing was sent.".into(),
+                false,
+                true,
+            )
+            .await
+        }
+    }
+}
+
+async fn apply(
+    app: &App,
+    client: &Identity,
+    input: Ask,
+    history: Vec<Value>,
+    opening: Option<spoken::Opening>,
+    call: Call,
+) -> Result<Turn> {
+    let original = call.clone();
+    let mut turn = execute(app, client, input, history, opening, call).await?;
+    if turn.action_id.is_some() {
+        app.actions.remember(&client.id, &mut turn, original);
+    } else if matches!(original, Call::DraftLaunch(_) | Call::DraftWorkspace(_))
+        && turn.text.ends_with('?')
+    {
+        app.actions
+            .context
+            .wait(&client.id, &turn.conversation_id, original);
+    }
+    Ok(turn)
+}
+
+async fn execute(
+    app: &App,
+    client: &Identity,
+    input: Ask,
+    mut history: Vec<Value>,
+    opening: Option<spoken::Opening>,
+    call: Call,
+) -> Result<Turn> {
     match call {
+        Call::AgentReply { target, verbatim } => {
+            reply::read(app, client, input, target, verbatim).await
+        }
+        Call::FindAgents {} => Err(Failure::BadInput),
+        Call::WatchAgents { target } => watch::propose(app, client, input, &target, true).await,
         Call::AgentStatus { target, filter } => {
             if !client.can(Scope::Agents) {
                 return Err(Failure::Forbidden);
             }
+            let target = if let Some(t) = &target
+                && context::reference(t)
+            {
+                app.sessions()
+                    .and_then(|s| app.actions.context.resolve(client, &input, &s, t))
+                    .map(|a| format!("{} {}", a.task, a.host))
+                    .or(target)
+            } else {
+                target
+            };
             let text = app.agents.filtered(
                 app.sessions().as_ref(),
                 filter.as_deref().unwrap_or("summary"),
                 target.as_deref().unwrap_or("").trim(),
             )?;
-            result(app, client, input, text, true, false).await
+            let agent = app.sessions().and_then(|s| {
+                app.actions
+                    .context
+                    .resolve(client, &input, &s, target.as_deref()?)
+            });
+            let turn = result(app, client, input, text, true, false).await?;
+            if let Some(a) = agent {
+                app.actions
+                    .context
+                    .focus(&client.id, &turn.conversation_id, &a);
+            }
+            Ok(turn)
         }
         Call::WatchAgent { target } => {
             if target.trim().is_empty() || target.len() > 256 {
@@ -160,6 +296,14 @@ pub(super) async fn respond(
                 )
                 .await;
             }
+            let target = if context::reference(&target) {
+                app.sessions()
+                    .and_then(|s| app.actions.context.resolve(client, &input, &s, &target))
+                    .map(|a| format!("{} {}", a.task, a.host))
+                    .unwrap_or(target)
+            } else {
+                target
+            };
             watch::spoken(app, client, input, &target).await
         }
         Call::DraftMessage {
@@ -168,6 +312,25 @@ pub(super) async fn respond(
             text,
             existing,
         } => {
+            let (host, name) = if context::reference(&name) {
+                let Some(agent) = app
+                    .sessions()
+                    .and_then(|s| app.actions.context.resolve(client, &input, &s, &name))
+                else {
+                    return result(
+                        app,
+                        client,
+                        input,
+                        "Which agent should receive that message?".into(),
+                        false,
+                        true,
+                    )
+                    .await;
+                };
+                (Some(agent.host), agent.task)
+            } else {
+                (host, name)
+            };
             if name.trim().is_empty() || text.trim().is_empty() {
                 return result(
                     app,
@@ -208,6 +371,22 @@ pub(super) async fn respond(
             actions::propose(app, client, input, intent).await
         }
         Call::DraftLaunch(spec) => {
+            if spec.host.is_none()
+                && spec.tab.is_none()
+                && spec.new_tab.is_none()
+                && spec.new_space.is_none()
+                && spec.space.is_none()
+            {
+                return result(
+                    app,
+                    client,
+                    input,
+                    "Which host or tab should I use?".into(),
+                    false,
+                    true,
+                )
+                .await;
+            }
             let request = spec.request(true);
             if let Ok(r) = &request
                 && r.harness == Some("codex")

@@ -107,6 +107,7 @@ bool offerReview(const JsonDocument &doc) {
     return false;
   Update e{};
   e.mode = Mode::Review;
+  e.action.editable = doc["editable"] | false;
   e.action.received = millis();
   copyField(e.action.id, id);
   copyField(e.message, text);
@@ -507,7 +508,7 @@ void process(Request req) {
         transcript = "";
       } else if (dialog) {
         sendUpdate(Mode::Thinking, transcript.c_str());
-        if (!listener.reply(profile.id, demo))
+        if (!listener.reply(profile.id, demo, req.action.id))
           fail("Reply interrupted");
         return;
       }
@@ -550,6 +551,8 @@ void process(Request req) {
   sendUpdate(Mode::Thinking, prompt);
   StaticJsonDocument<256> question;
   question["text"] = prompt;
+  if (!demo && req.action.id[0])
+    question["revise_id"] = req.action.id;
   if (*conversation && !demo)
     question["conversation_id"] = (const char *)conversation;
   // A capability check keeps mute and older deployments on the JSON route.

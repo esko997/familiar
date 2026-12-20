@@ -86,16 +86,40 @@ impl Watches {
         self.register(owner, agent, &view.agents).await
     }
 
+    pub async fn watch_many(&self, owner: &str, agents: &[Agent]) -> Result<Vec<String>> {
+        let _lock = self.gate.lock().await;
+        let latest = self
+            .live
+            .borrow()
+            .clone()
+            .filter(Snapshot::fresh)
+            .ok_or_else(|| anyhow::anyhow!("Side2 is unavailable"))?;
+        self.insert_all(owner, agents, &latest.agents).await
+    }
     async fn register(&self, owner: &str, agent: &Agent, latest: &[Agent]) -> Result<String> {
-        ensure!(
-            agent.state == "working" && agent.round_end.is_none() && latest.contains(agent),
-            "Agent is no longer working"
-        );
-        let id = &agent.identity;
+        Ok(self
+            .insert_all(owner, std::slice::from_ref(agent), latest)
+            .await?
+            .remove(0))
+    }
+    async fn insert_all(
+        &self,
+        owner: &str,
+        agents: &[Agent],
+        latest: &[Agent],
+    ) -> Result<Vec<String>> {
+        ensure!((1..=5).contains(&agents.len()), "invalid watch count");
         let mut tx = self.db.begin().await?;
-        // The first write locks out competing registrations until the lookup
-        // completes. Even a full registry can return an existing watch ID.
-        sqlx::query(
+        let mut ids = vec![];
+        for agent in agents {
+            ensure!(
+                agent.state == "working" && agent.round_end.is_none() && latest.contains(agent),
+                "Agent is no longer working"
+            );
+            let id = &agent.identity;
+            // The first write locks out competing registrations until the lookup
+            // completes. Even a full registry can return an existing watch ID.
+            sqlx::query(
             "INSERT INTO agent_watches(watch_id,owner,peer,daemon_id,session_id,project,tab,task)
              SELECT ?1,?2,?3,?4,?5,?6,?7,?8
              WHERE (SELECT count(*) FROM agent_watches WHERE owner=?2)<24
@@ -112,19 +136,22 @@ impl Watches {
         .bind(&agent.task)
         .execute(&mut *tx)
         .await?;
-        let key = sqlx::query_scalar(
-            "SELECT watch_id FROM agent_watches WHERE owner=? AND peer=? AND daemon_id=?
+            let key = sqlx::query_scalar(
+                "SELECT watch_id FROM agent_watches WHERE owner=? AND peer=? AND daemon_id=?
              AND session_id=? AND outcome IS NULL",
-        )
-        .bind(owner)
-        .bind(&id.peer)
-        .bind(&id.daemon_id)
-        .bind(&id.session_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("Watch limit reached"))?;
+            )
+            .bind(owner)
+            .bind(&id.peer)
+            .bind(&id.daemon_id)
+            .bind(&id.session_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("Watch limit reached"))?;
+            ensure!(!ids.contains(&key), "duplicate watch");
+            ids.push(key);
+        }
         tx.commit().await?;
-        Ok(key)
+        Ok(ids)
     }
 
     /// Pending notifications come first. Peeking never acknowledges any

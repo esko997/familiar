@@ -2,6 +2,8 @@
 //! owns confirmation and durable receipts. Never retry writes on a lost reply.
 mod model;
 mod observe;
+mod replies;
+pub use replies::Replies;
 mod workspace;
 pub use workspace::Workspace;
 #[cfg(test)]

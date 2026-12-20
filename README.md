@@ -47,21 +47,32 @@ Try asking in your own words.
   the display flickers after sleep?”
 * “Jot this down in a new Switchyard note titled Garden. Try amber lenses.”
 
-Familiar offers only the tools available to that caller. The model can
-answer, ask a question, or return one structured request. Familiar checks
-the arguments, resolves spoken destinations against the live connectors,
-and returns a local result or a preview. A model cannot confirm an action.
-Check the resolved destination, newly created names and full text before
-confirming. Side2 writes, notes and model-proposed images require review.
-Explicit drawing commands still go directly to the image queue. Watches
-use the existing notification mechanism for a single matching live agent.
+Familiar offers only the tools available to that caller. It can check
+Side2 and use the resulting labels in one follow-up tool call. A request
+like “Check who's running and notify me when the Orchid agents finish”
+produces one review for up to five matching rounds. Check the resolved
+destinations and full text before confirming. Spoken Side2 writes,
+watches, notes and drawings require review. A model cannot confirm.
+Explicit API commands such as `POST /v1/watches` and `POST /v1/images`
+still submit the requested operation directly.
+
+For an incomplete launch, answer the location question in the same
+conversation within a minute. To change an editable proposal, hold the
+preview text on CoreS3 0.19 and say “Actually, use Codex and call him
+Sherlock.” You can also use `familiar ask 'Call him Sherlock' -c THREAD
+--revise-id ACTION` or send `conversation_id` and `revise_id` in a turn.
+A revision consumes the old approval and merges only the supplied fields.
+Review the replacement before confirming. If editing fails, start again.
+Only the client that made the proposal can change or approve it.
+
 Invalid or incomplete tool calls never run. The existing search planner
 separately checks public lookups using only the current question.
 
 **Privacy.** Enabling this sends the current utterance, including any
 names and dictated text, and up to four recent exchanges to the configured
 chat provider. A status follow-up can include prior user questions. The
-router omits agent replies, raw snapshots, terminal contents, private draft
+router can receive a bounded list of agent labels and states. It omits
+agent replies, raw snapshots, terminal contents, private draft
 history, image jobs and connector credentials. User text can itself contain
 secrets. Keep those out of speech and chat. Local project commands, explicit
 well-formed notes, and some common status requests still bypass inference.
@@ -212,7 +223,7 @@ See [deployment](deploy/README.md#switchyard-notes) for access and setup.
 ## Pictures
 
 Say **“Draw me a fox reading a book”** or **“Generate an image of a
-treehouse at sunset.”** Familiar acknowledges the request right away.
+treehouse at sunset.”** Review the subject and confirm to start drawing.
 On a [CoreS3](firmware/cores3/README.md#pictures), tap the landscape icon
 to check the newest request. Use the dashboard's **Gallery** tab to see
 earlier pictures and download full-size PNGs.
@@ -306,6 +317,7 @@ cargo build --locked --release -j 4
 python3 tests/smoke.py target/release/familiar
 python3 tests/dispatch.py target/release/familiar
 python3 tests/conversation.py target/release/familiar
+python3 tests/replies.py target/release/familiar
 python3 tests/continuity.py target/release/familiar
 ```
 
@@ -484,10 +496,45 @@ views after at most 18 seconds. Only display fields are returned. Neither
 terminal text nor internal session identifiers go to the model or clients.
 The independent activity feed still provides recent work and attention.
 
+### Reading agent replies
+
+With conversational routing, the agent observer and the optional reply
+connector enabled, ask “What did garden-dev say?” or ask about its
+status and then “What did it conclude?” Follow up with “Read the whole
+reply verbatim.” The last resolved session and round stay in memory for
+up to ten minutes on that identity and conversation. A new prompt, an
+ambiguous name or a change of session can prevent a read. Idle alone
+doesn't establish that an agent finished successfully.
+
+Familiar checks a fresh direct snapshot before and after reading the
+transcript tail. It accepts only a complete assistant entry from an idle
+session. It sends just that entry to the trusted model for a short summary,
+in a separate request without tools. In verbatim mode the original Markdown
+goes straight to the caller and speech synthesizer. Speech engines can
+pronounce punctuation, numbers and code differently from their spelling.
+The limit is 32 KiB of UTF-8. History and retry responses contain only a
+private placeholder. The normal voice acknowledgement can play first.
+
+To opt in, add `replies.json` to the private connector directory. Map each
+observer host label to the peer ID advertised by its **direct** WSS daemon.
+
+```json
+{"lab":{"url":"wss://lab.example.org:8786/v2","peer_id":"lab-node"}}
+```
+
+For this example, install `reply-lab-ca.pem` and an owner-only
+`reply-lab.token` issued on the target with `agent:observe,transcript:read`
+and restricted to host `lab-node`. Restart Familiar. No fleet routing,
+terminal or write grant is needed for this credential. Keep the token
+server-side. Its underlying read grant covers entire transcripts. Access
+through Familiar is limited to the owner and linked speaker with agent
+access. Anyone using that speaker can hear the contents of an assistant
+reply, including any sensitive material the agent itself included.
+
 ### Agent watches
 
 “Please let me know when the pocket-dev agent is done with its current
-round” registers a one-shot watch. Try “Show my watches” to check for
+round” previews a one-shot watch. Confirm to register it. Try “Show my watches” to check for
 notices. On CoreS3 0.14 or newer a quiet bell appears on the normal
 attention poll while awake. Tap to read the oldest notification. Close
 keeps the notification and Acknowledge dismisses just that notice.
@@ -500,8 +547,9 @@ The envelope continues to indicate pending input in Side2.
 | `ack ID` | `familiar_ack` | `POST /v1/watches/{id}/ack` with `{}` |
 | `unwatch ID` | `familiar_unwatch` | `POST /v1/watches/{id}/cancel` with `{}` |
 
-Watches require the direct observer and the `agents` scope. Only one
-unambiguous, working session can be selected per request. The watch
+Watches require the direct observer and the `agents` scope. The direct API
+selects one unambiguous running session. Voice group approvals recheck
+every displayed session and register all of them in a single transaction. The watch
 follows the peer, daemon and session through a restart of Familiar.
 A blocked or exited state or at least six seconds of observed idle ends
 the watch. A connection loss alone never ends it. Brief transitions can
@@ -844,7 +892,7 @@ Read the following **text** messages and associated **binary** frames in order.
 | Message | Meaning |
 | --- | --- |
 | `L` followed by JSON | A spoken segment. Read `text`, `rate` in Hz and `bytes`, then exactly that many bytes of mono signed little-endian PCM16. Each binary frame contains up to 8192 bytes. |
-| `A` followed by JSON | A complete saved turn. Contains `conversation_id` and the displayed passage in `text`. Use history to retrieve the full answer and sources. |
+| `A` followed by JSON | Turn metadata including `conversation_id` and the displayed passage in `text`. Private replies are unavailable in history. A proposal can include `editable`, `action_id` and `action_preview`. |
 | `D` | End of playback data. A text-only answer is valid when speech synthesis fails. |
 | `E` | The turn was interrupted or failed. Close the socket. |
 
@@ -852,7 +900,12 @@ A complete opening sentence or an optional acknowledgement may play **before** `
 An acknowledgement uses a regular `L` and PCM and is absent from `A`. The server stores
 only finished exchanges. If generation fails after early audio, the listener
 may have heard a sentence without a saved exchange. Short replies and replays
-can send `A` first. The aggregate PCM limit is 2 MiB. Close to cancel.
+can send `A` first. The default aggregate PCM limit is 2 MiB. Clients
+that recycle playback buffers can add `"streaming":true` to the voice
+command for verbatim playback. The display passage stays within 450 bytes
+while successive `L` frames carry the full reading. The stream is bounded
+by 30 minutes and 96 MiB of PCM. Close to cancel. To correct a draft, add
+`revise_id` to the command and include its original `conversation_id`.
 After submitting a turn, never automatically resubmit it on another route.
 If the connection drops, the turn might already have committed. Use history
 or replay with the original request ID and identical input.

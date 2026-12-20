@@ -23,7 +23,9 @@ use std::{
 };
 
 const TTL: Duration = Duration::from_secs(60);
+use super::conversation::{Call, Context};
 enum Draft {
+    Watches(Vec<crate::observer::Agent>),
     Image(String),
     Note(notes::Draft),
     Memory(Box<memory::Draft>),
@@ -33,6 +35,13 @@ enum Draft {
 impl Draft {
     fn review(&self) -> String {
         match self {
+            Self::Watches(list) => format!(
+                "Watch this round\n{}",
+                list.iter()
+                    .map(|a| format!("{} · {} / {} / {}", a.host, a.project, a.tab, a.task))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ),
             Self::Image(s) => format!("Generate a picture of\n{s}"),
             Self::Memory(d) => d.review(),
             Self::Note(d) => d.review(),
@@ -42,6 +51,11 @@ impl Draft {
     }
     fn summary(&self) -> String {
         match self {
+            Self::Watches(list) => format!(
+                "Watch {} running {} for this round? Check the list before confirming.",
+                list.len(),
+                if list.len() == 1 { "agent" } else { "agents" }
+            ),
             Self::Image(_) => "Check the picture description before confirming.".into(),
             Self::Memory(d) => d.summary(),
             Self::Note(d) => d.summary(),
@@ -52,6 +66,7 @@ impl Draft {
     fn scope(&self) -> Scope {
         match self {
             Self::Image(_) => Scope::Images,
+            Self::Watches(_) => Scope::Agents,
             Self::Memory(_) => Scope::Memory,
             Self::Note(_) => Scope::Notes,
             Self::Dispatch(_) => Scope::Dispatch,
@@ -60,6 +75,8 @@ impl Draft {
     }
 }
 struct Proposal {
+    conversation: String,
+    edit: Option<Call>,
     turn_id: String,
     expires: Instant,
     draft: Draft,
@@ -69,6 +86,7 @@ impl Proposal {
         turn.action_id = Some(self.turn_id.clone());
         turn.action_preview = Some(self.draft.review());
         turn.text = self.draft.summary();
+        turn.editable = self.edit.is_some();
     }
 }
 
@@ -78,6 +96,8 @@ pub(super) struct Actions {
     pub dispatch: Option<Client>,
     pub workspace: Option<crate::observer::agent_api::Workspace>,
     pub existing: Option<Client>,
+    pub replies: crate::observer::agent_api::Replies,
+    pub context: Context,
     pending: Pending,
 }
 
@@ -111,6 +131,8 @@ impl Actions {
             workspace,
             existing: dir.map(Client::existing).transpose()?.flatten(),
             dispatch,
+            replies: crate::observer::agent_api::Replies::open(dir)?,
+            context: Context::default(),
             pending: Pending::default(),
         })
     }
@@ -124,6 +146,26 @@ impl Actions {
         }
     }
 
+    pub fn remember(&self, owner: &str, turn: &mut Turn, call: Call) {
+        if let Some(p) = self.pending.lock().unwrap().get_mut(owner)
+            && p.turn_id == turn.turn_id
+        {
+            p.edit = Some(call);
+            turn.editable = true;
+        }
+    }
+    pub fn edit(&self, owner: &str, input: &Ask) -> Result<Call> {
+        let mut pending = self.pending.lock().unwrap();
+        if let Some(p) = pending.get(owner)
+            && Some(&p.turn_id) == input.revise_id.as_ref()
+            && Some(&p.conversation) == input.conversation_id.as_ref()
+            && p.edit.is_some()
+            && Instant::now() < p.expires
+        {
+            return Ok(pending.remove(owner).unwrap().edit.unwrap());
+        }
+        Err(Failure::NoAction)
+    }
     fn take(&self, owner: &str, id: &str) -> Result<Proposal> {
         let mut pending = self.pending.lock().unwrap();
         if pending
@@ -138,6 +180,8 @@ impl Actions {
     fn stage(&self, owner: &str, turn: &mut Turn, draft: Draft) {
         let expires = Instant::now() + TTL;
         let p = Proposal {
+            conversation: turn.conversation_id.clone(),
+            edit: None,
             turn_id: turn.turn_id.clone(),
             expires,
             draft,
@@ -158,6 +202,20 @@ impl Actions {
     }
 }
 
+pub(super) async fn watches(
+    app: &super::App,
+    client: &Identity,
+    input: Ask,
+    agents: Vec<crate::observer::Agent>,
+) -> Result<Turn> {
+    app.actions.pending.lock().unwrap().remove(&client.id);
+    let draft = match agents.len() {
+        0 => Err("I couldn't find a matching running agent."),
+        1..=5 => Ok(Draft::Watches(agents)),
+        _ => Err("I can review up to five watches at once. Which project or host?"),
+    };
+    review(app, client, input, draft).await
+}
 pub(super) async fn image(
     app: &super::App,
     client: &Identity,
@@ -172,7 +230,12 @@ pub(super) async fn image(
     {
         return review(app, client, input, Err("What would you like a picture of?")).await;
     }
-    review(app, client, input, Ok(Draft::Image(subject))).await
+    let mut turn = review(app, client, input, Ok(Draft::Image(subject.clone()))).await?;
+    if app.upstream.config.conversational {
+        app.actions
+            .remember(&client.id, &mut turn, Call::DraftImage { subject });
+    }
+    Ok(turn)
 }
 
 pub(super) async fn propose(
@@ -186,12 +249,31 @@ pub(super) async fn propose(
     }
     let service = app.actions.notes.as_ref().ok_or(Failure::Unavailable)?;
     app.actions.pending.lock().unwrap().remove(&client.id);
+    let edit = match &intent {
+        Intent::Create { title, content } => Some(Call::DraftNote {
+            title: title.clone(),
+            content: content.clone(),
+            append: false,
+        }),
+        Intent::Append { target, content } => Some(Call::DraftNote {
+            title: target.clone(),
+            content: content.clone(),
+            append: true,
+        }),
+        _ => None,
+    };
     let draft = service
         .prepare(intent)
         .await
         .map(Draft::Note)
         .map_err(|e| e.message());
-    review(app, client, input, draft).await
+    let mut turn = review(app, client, input, draft).await?;
+    if app.upstream.config.conversational
+        && let Some(edit) = edit
+    {
+        app.actions.remember(&client.id, &mut turn, edit);
+    }
+    Ok(turn)
 }
 pub(super) async fn memory(
     app: &super::App,
@@ -336,9 +418,21 @@ pub(super) async fn confirm(
         return Err(Failure::Forbidden);
     }
     let outcome = match p.draft {
+        Draft::Watches(list) => {
+            let inbox = app.watches.as_ref().ok_or(Failure::Unavailable)?;
+            match inbox.watch_many(client.group(), &list).await {
+                Ok(ids) => {
+                    json!({"state":"watching","watch_ids":ids,"text":"Watching the selected rounds."})
+                }
+                Err(_) => {
+                    json!({"state":"failed","text":"An agent changed or the watch list is full. No new watches were added."})
+                }
+            }
+        }
         Draft::Image(subject) => {
             let renderer = app.renderer.as_ref().ok_or(Failure::Unavailable)?;
             let ask = Ask {
+                revise_id: None,
                 text: format!("Draw a picture of {subject}"),
                 conversation_id: None,
                 request_id: None,

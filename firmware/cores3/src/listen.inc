@@ -165,8 +165,11 @@ public:
   }
 
   // Never retry after sending this command. The answer may already be saved.
-  bool reply(const char *voice, bool demo) {
-    StaticJsonDocument<128> cmd;
+  bool reply(const char *voice, bool demo, const char *revision) {
+    StaticJsonDocument<256> cmd;
+    cmd["streaming"] = true;
+    if (!demo && *revision)
+      cmd["revise_id"] = revision;
     cmd["voice"] = voice;
     if (!demo && *conversation)
       cmd["conversation_id"] = static_cast<const char *>(conversation);
@@ -177,15 +180,17 @@ public:
               payload.length()))
       return false;
     PlaybackBuffer buffer;
+    static_assert(PlaybackSlots::size * PlaybackSlots::count <= audio::capacity, "playback capacity");
+    PlaybackSlots slots;
     String line, answer;
     const uint32_t start = millis();
-    while (!stopLatch.cancelled() && millis() - start < 95000) {
+    while (!stopLatch.cancelled() && millis() - start < 1810000) {
       uint8_t kind;
       size_t count;
       if (!header(kind, count, 64000))
         return false;
       if (kind == 0x82) {
-        size_t offset = buffer.used;
+        size_t offset = slots.offset() + buffer.pending;
         if (!buffer.append(count) || !read(sound + offset, count, 4000))
           return false;
         if (!offset)
@@ -194,10 +199,11 @@ public:
         size_t bytes = buffer.take();
         if (bytes) {
           audio::Clip part;
-          part.pcm = reinterpret_cast<int16_t *>(sound + buffer.used - bytes);
+          part.pcm = reinterpret_cast<int16_t *>(sound + slots.offset());
           part.count = bytes / 2;
           part.rate = buffer.rate;
           sendUpdate(Mode::Speaking, line.c_str(), false, part);
+          slots.advance();
         }
         continue;
       }
@@ -227,7 +233,7 @@ public:
         sendUpdate(Mode::Answer, answer.c_str());
       } else if (jsonBuffer[0] == 'L' &&
                  buffer.begin(meta["rate"] | 0U, meta["bytes"] | 0U,
-                              audio::capacity)) {
+                              96U * 1024U * 1024U)) {
         line = text;
       } else
         return false;

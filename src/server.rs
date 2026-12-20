@@ -320,6 +320,15 @@ async fn turn(
     input: Ask,
     opening: Option<spoken::Opening>,
 ) -> Result<Turn> {
+    handle_turn(app, client, input, opening, false).await
+}
+async fn handle_turn(
+    app: &App,
+    client: &Identity,
+    input: Ask,
+    opening: Option<spoken::Opening>,
+    explicit_image: bool,
+) -> Result<Turn> {
     if input.text.trim().is_empty()
         || input.text.len() > 8192
         || input
@@ -344,6 +353,9 @@ async fn turn(
         Some(id) => store::history(&app.db, &client.id, agents, id, 8).await?,
         None => vec![],
     };
+    if input.revise_id.is_some() {
+        return conversation::revise(app, client, input).await;
+    }
     if let Some(resume) = recent::command(&input.text) {
         return recent::reply(app, client, input, resume).await;
     }
@@ -372,6 +384,10 @@ async fn turn(
         }
         let renderer = app.renderer.as_ref().ok_or(Failure::Unavailable)?;
         images::validate(prompt)?;
+        if (conversational || opening.is_some()) && !explicit_image {
+            let subject = prompt.to_string();
+            return actions::image(app, client, input, subject).await;
+        }
         let reply = store::create(
             &app.db,
             &client.id,
@@ -402,6 +418,26 @@ async fn turn(
         return watch::spoken(app, client, input, &target).await;
     }
     let status = if conversational {
+        if agents
+            && client.group() == "owner"
+            && input.text.to_ascii_lowercase().split_whitespace().any(|s| {
+                matches!(
+                    s.trim_matches(|c: char| !c.is_alphabetic()),
+                    "said"
+                        | "say"
+                        | "response"
+                        | "answer"
+                        | "reply"
+                        | "verbatim"
+                        | "conclude"
+                        | "replied"
+                        | "returned"
+                        | "output"
+                )
+            })
+        {
+            return conversation::respond(app, client, input, history, opening).await;
+        }
         if crate::search::direct_spoken(&input.text) {
             None
         } else if agents
@@ -423,7 +459,10 @@ async fn turn(
         if !agents {
             return Err(Failure::Forbidden);
         }
-        return store::create(
+        let focus = app
+            .sessions()
+            .and_then(|s| app.actions.context.resolve(client, &input, &s, &input.text));
+        let turn = store::create(
             &app.db,
             &client.id,
             true,
@@ -432,7 +471,13 @@ async fn turn(
             vec![],
             store::Kind::Chat,
         )
-        .await;
+        .await?;
+        if let Some(agent) = focus {
+            app.actions
+                .context
+                .focus(&client.id, &turn.conversation_id, &agent);
+        }
+        return Ok(turn);
     }
     history.retain(|t| t["agent_status"] != true);
     chat(app, client, input, history, opening).await
@@ -511,7 +556,14 @@ async fn spoken_turn(
         Ok(Some((line, wave)))
     };
     let (answer, preview) = tokio::try_join!(turn(&app, &client, input, Some(tx)), early)?;
-    let text = spoken::passage(&answer.text);
+    let text = if answer.verbatim && answer.text.len() > 450 {
+        "This reply needs the streaming voice connection. Please try again or ask for a summary."
+            .into()
+    } else if answer.verbatim {
+        answer.text.clone()
+    } else {
+        spoken::passage(&answer.text)
+    };
     let cut = spoken::split(&text);
     let wave = match preview {
         Some((line, wave)) if line == text[..cut] => wave,

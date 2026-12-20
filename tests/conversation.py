@@ -24,7 +24,8 @@ class Model(Stub):
         assert "Authorization" not in self.headers
         req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.requests.append(req)
-        body = json.dumps({"choices": [self.result]}).encode()
+        choice = self.result.pop(0) if isinstance(self.result, list) else self.result
+        body = json.dumps({"choices": [choice]}).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()

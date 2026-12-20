@@ -25,7 +25,7 @@ const char *notice = "";
 void tap();
 Mode mode = Mode::Setup;
 String message, queuedText;
-ActionTicket action{};
+ActionTicket action{}, editing{};
 String reviewText;
 ReviewButtons reviewButtons;
 size_t reviewStart = 0, reviewNext = 0;
@@ -85,6 +85,8 @@ void sense(uint32_t now) {
 }
 void submit(Job job, size_t bytes = 0, bool fastTest = false) {
   Request request{job, chosen, bytes, {}};
+  if (job == Job::Voice)
+    request.action = editing;
   if (fastTest)
     request.choice.quick = true;
   if (busy || !xQueueSend(requests, &request, 0))
@@ -121,7 +123,7 @@ void reviewPage(size_t start, bool newPage) {
                              "Acknowledge", "Close");
   else
     reviewNext = face.review(message, reviewStart, reviewSeconds,
-                             action.id[0] ? "REVIEW" : "TEST REVIEW", "Confirm",
+                             action.editable ? "HOLD TO EDIT" : action.id[0] ? "REVIEW" : "TEST REVIEW", "Confirm",
                              "Cancel");
   if (newPage)
     reviewButtons.reset(millis());
@@ -490,6 +492,7 @@ void handleUpdates() {
 // Only an eligible physical press opens the mic. Until the hold is
 // confirmed, no worker is queued and these samples belong to the UI.
 void beginBuffer() {
+  editing = {};
   samples = checked = peak = 0;
   meter = 0;
   buffering = ready() && verified && WiFi.isConnected() && M5.Mic.begin();
@@ -518,7 +521,7 @@ void startListening() {
   buffering = false;
   if (liveCaptions.load()) {
     capture.start(checked * sizeof(int16_t));
-    Request request{Job::Stream, chosen, 0, {}};
+    Request request{Job::Stream, chosen, 0, editing};
     busy = xQueueSend(requests, &request, 0) == pdTRUE;
   }
   show(Mode::Listening, "Release to ask");
@@ -690,8 +693,20 @@ void briefing() {
 void touch() {
   auto detail = M5.Touch.getDetail();
   if (viewingPanel()) {
-    reviewChoice(reviewButtons.sample(millis(), detail.isPressed(),
-                                      detail.wasPressed(), detail.x, detail.y));
+    const auto key = reviewButtons.sample(millis(), detail.isPressed(),
+                                          detail.wasPressed(), detail.x, detail.y);
+    if (key == ReviewButtons::Key::Edit) {
+      if (mode == Mode::Review && action.editable && action.secondsLeft(millis()) && !busy) {
+        const auto ticket = action;
+        clearReview();
+        show(Mode::Happy, "Speak your change");
+        beginBuffer();
+        editing = ticket;
+        startListening();
+      } else
+        reviewChoice(ReviewButtons::Key::None);
+    } else
+      reviewChoice(key);
     return;
   }
   if (menu) {

@@ -63,6 +63,13 @@ static void reviewTest() {
   assert(b.sample(2200, false, false, 142, 205) == K::None);
   b.sample(2300, true, true, 70, 205);
   assert(b.sample(2400, false, false, 70, 205) == K::Secondary);
+  b.sample(2500, true, true, 80, 98);
+  assert(b.sample(2700, true, false, 80, 98) == K::None);
+  assert(b.sample(2900, true, false, 80, 98) == K::Edit);
+  assert(b.sample(3000, false, false, 235, 205) == K::None);
+  b.sample(3100, true, true, 100, 85);
+  assert(b.sample(3600, true, false, 235, 205) == K::None);
+  assert(b.sample(3650, false, false, 235, 205) == K::None);
 
   char glyph[12];
   assert(reviewGlyph("a", glyph) == 1 && !strcmp(glyph, "a"));
@@ -160,6 +167,11 @@ int main(int argc, char **argv) {
            abs(m.sway()) <= 3);
   }
   PlaybackBuffer batch;
+  PlaybackSlots slots;
+  for (size_t i = 0; i < 128; i++) {
+    assert(slots.offset() == (i % 8) * PlaybackSlots::size);
+    slots.advance();
+  }
   assert(!batch.append(2) && !batch.begin(0, 128, 256));
   assert(!batch.begin(16000, 15, 256) && !batch.begin(16000, 300, 256));
   assert(batch.begin(22050, 24578, 24580));

@@ -49,6 +49,23 @@ fn boundary(text: &str) -> Option<usize> {
     })
 }
 
+// Long replies have no model generation boundary. Limit each TTS call
+// even for code, links or languages without whitespace.
+pub fn segment(text: &str) -> usize {
+    let end = text.floor_char_boundary(220);
+    let prefix = &text[..end];
+    boundary(prefix).unwrap_or_else(|| {
+        if end == text.len() {
+            end
+        } else {
+            prefix
+                .rfind(char::is_whitespace)
+                .filter(|i| *i >= 60)
+                .unwrap_or(end)
+        }
+    })
+}
+
 pub fn split(text: &str) -> usize {
     // Match the first streamed boundary exactly so the opening is
     // synthesized only once, independent of the final answer length.
@@ -151,6 +168,7 @@ pub fn packet(answer: &crate::Turn, text: &str, cut: usize, wav: &[u8]) -> Vec<u
     if let Some(id) = &answer.action_id {
         meta["action_id"] = json!(id);
         meta["action_preview"] = json!(answer.action_preview);
+        meta["editable"] = json!(answer.editable);
     }
     if let Some(id) = &answer.image_id {
         meta["image_id"] = json!(id);
@@ -225,4 +243,18 @@ mod tests {
         let number = "An average walking speed is roughly 3.14 miles an hour. It varies.";
         assert!(number[..split(number)].ends_with("hour."));
     }
+}
+
+#[test]
+fn long_unicode_segments_are_bounded_and_complete() {
+    let message = format!("{}{}", "🐾".repeat(501), "a".repeat(900));
+    let mut rest = message.as_str();
+    let mut result = String::new();
+    while !rest.is_empty() {
+        let end = segment(rest);
+        assert!((1..=220).contains(&end));
+        result.push_str(&rest[..end]);
+        rest = &rest[end..];
+    }
+    assert_eq!(result, message);
 }

@@ -78,6 +78,8 @@ class Connection(http.server.BaseHTTPRequestHandler):
                 "capabilities": ["agent.v1"],
             }
         )
+        if hasattr(self.server, "observe"):
+            return self.server.observe(self)
         rpc = self.receive_frame()
         rid = rpc.pop("id")
         assert isinstance(rid, str) and rid.isdecimal() and rid not in self.server.ids

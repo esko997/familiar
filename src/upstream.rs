@@ -162,7 +162,7 @@ impl Providers {
         Ok((self.completion(body, opening).await?, sources))
     }
 
-    async fn complete(&self, body: Value) -> Result<String> {
+    pub(crate) async fn complete(&self, body: Value) -> Result<String> {
         self.completion(body, None).await
     }
     async fn completion(

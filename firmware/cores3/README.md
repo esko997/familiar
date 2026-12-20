@@ -28,8 +28,11 @@ Wait for **REVIEW** after the spoken preview. At zero volume the screen
 opens immediately after the text reply. Check the destination and
 transcription. Tap **More** to see subsequent pages. Tap **Confirm** on
 the last page to submit once, or **Cancel** on any page to discard.
-The microphone stays off while reviewing. Each new page ignores taps
-for the first half second and requires a fresh press and release.
+When **HOLD TO EDIT** appears, hold the preview text until listening
+starts. Say the change, release and check the replacement proposal. An
+edit never approves the original. The microphone stays off until you
+hold. Each new page ignores taps for the first half second and requires
+a fresh press and release.
 
 The server expires the request after one minute, including time spent
 speaking. The device countdown begins on receipt and can finish slightly
@@ -47,7 +50,7 @@ The display conversion leaves the actual note unchanged.
 
 On a server with [drawings enabled](../../README.md#pictures) for this
 device, hold the screen and say “Draw a tiny robot exploring a forest.”
-Release to submit. When idle, tap the small landscape below the status
+Release, review the subject and confirm. When idle, tap the small landscape below the status
 label at the upper left. If it's still drawing, try again in a little
 while. Each tap checks the latest request, even after the board restarts.
 The picture fills a 240 × 240 square. Tap anywhere to dismiss it or wait
@@ -68,6 +71,13 @@ briefing in the selected voice. Mute gives you captions only. Tap once
 to stop playback. The envelope clears when the next check sees no pending
 input or the feed expires. Listening and settings remain available elsewhere
 on the display. A briefing never answers or dismisses an agent prompt.
+
+### Agent replies
+
+With [reply access](../../README.md#reading-agent-replies), ask “What
+did garden-dev say?” to hear a short summary. Follow up with “Read that
+word for word” for the full reply. Tap once to stop. Long readings require
+sound on and the live voice connection. Muted captions show a short passage.
 
 ### Watch notifications
 
@@ -301,7 +311,8 @@ The network task processes one turn at a time. With a 0.8 server advertising
 sends mono 16 kHz audio in 160 ms chunks. After release the socket carries
 the final transcript, turn command, answer and incremental PCM. The board
 queues the first 8192 bytes (or a shorter complete segment) for playback
-and coalesces later frames in a 2 MiB PSRAM buffer. It uses the
+and coalesces later frames into eight reusable slots within the 2 MiB
+PSRAM buffer. It uses the
 [M5Unified speaker queue](https://github.com/m5stack/M5Unified/blob/0.2.29/src/utility/Speaker_Class.hpp)
 to prepare the next buffer while the current one plays. The board disables
 [Wi-Fi modem sleep](https://docs.espressif.com/projects/esp-idf/en/v4.4.8/esp32s3/api-guides/wifi.html)

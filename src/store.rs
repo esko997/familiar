@@ -57,6 +57,13 @@ fn fingerprint(text: &str) -> Vec<u8> {
     Sha256::digest(text.as_bytes()).to_vec()
 }
 
+fn retry_key(ask: &Ask) -> Vec<u8> {
+    if let Some(id) = &ask.revise_id {
+        fingerprint(&format!("edit\0{id}\0{}", ask.text))
+    } else {
+        fingerprint(&ask.text)
+    }
+}
 pub async fn replay(db: &SqlitePool, owner: &str, agents: bool, ask: &Ask) -> Result<Option<Turn>> {
     let Some(key) = ask.request_id.as_ref() else {
         return Ok(None);
@@ -76,8 +83,8 @@ pub async fn replay(db: &SqlitePool, owner: &str, agents: bool, ask: &Ask) -> Re
                 .fetch_optional(db)
                 .await?;
         let matches = match digest {
-            Some(saved) => saved == fingerprint(&ask.text),
-            None => prompt == ask.text,
+            Some(saved) => saved == retry_key(ask),
+            None => ask.revise_id.is_none() && prompt == ask.text,
         };
         if !matches
             || starts != ask.conversation_id.is_none()
@@ -101,6 +108,8 @@ pub async fn replay(db: &SqlitePool, owner: &str, agents: bool, ask: &Ask) -> Re
             .fetch_optional(db)
             .await?;
         return Ok(Some(Turn {
+            verbatim: false,
+            editable: false,
             image_id,
             action_id: None,
             action_preview: None,
@@ -125,6 +134,7 @@ pub async fn create(
     let image = matches!(kind, Kind::Image);
     // Save only placeholders and a retry fingerprint for private interactions.
     let private = matches!(kind, Kind::Private | Kind::Resume(_));
+    let key = ask.request_id.as_ref().map(|_| retry_key(&ask));
     let starts = ask.conversation_id.is_none();
     let thread = ask
         .conversation_id
@@ -155,11 +165,7 @@ pub async fn create(
     if private {
         sqlx::query("INSERT INTO private_turns(turn_id,digest) VALUES (?,?)")
             .bind(&id)
-            .bind(if ask.request_id.is_some() {
-                fingerprint(&ask.text)
-            } else {
-                vec![]
-            })
+            .bind(key.unwrap_or_default())
             .execute(&mut *tx)
             .await?;
     }
@@ -193,6 +199,8 @@ pub async fn create(
     }
     tx.commit().await?;
     Ok(Turn {
+        verbatim: false,
+        editable: false,
         action_id: None,
         action_preview: None,
         image_id: image.then(|| id.clone()),
@@ -294,6 +302,7 @@ mod tests {
         migrate(&db).await.unwrap();
         migrate(&db).await.unwrap();
         let ask = Ask {
+            revise_id: None,
             text: "hello".to_owned(),
             request_id: Some("one".to_owned()),
             conversation_id: None,
@@ -323,6 +332,7 @@ mod tests {
         let mut id = None;
         for i in 0..12 {
             let ask = Ask {
+                revise_id: None,
                 conversation_id: id,
                 text: format!("sample {i}"),
                 request_id: Some(i.to_string()),
@@ -350,6 +360,7 @@ mod tests {
             12
         );
         let mut ask = Ask {
+            revise_id: None,
             conversation_id: None,
             text: "sample 0".into(),
             request_id: Some("0".into()),

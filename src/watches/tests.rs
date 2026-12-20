@@ -189,3 +189,19 @@ async fn exact_round_outcome_and_interruption() {
         assert!(w.ack("a", &id).await.unwrap());
     }
 }
+
+#[tokio::test]
+async fn stale_member_rolls_back_whole_group() {
+    let (_, w) = fixture().await;
+    let first = agent("working");
+    let mut second = first.clone();
+    second.identity.session_id = "other".into();
+    let selected = [first.clone(), second.clone()];
+    second.state = "idle".into();
+    assert!(
+        w.insert_all("a", &selected, &[first, second])
+            .await
+            .is_err()
+    );
+    assert_eq!(w.list("a").await.unwrap()["watches"], json!([]));
+}

@@ -42,8 +42,15 @@ inline size_t frame(uint8_t *out, uint8_t opcode, const uint8_t *data,
 }
 } // namespace wire
 
-// Every frame occupies its own region of PSRAM until playback ends. Start
-// with a short prefix, then coalesce frames to keep queue pressure low.
+// Four queued clips, two speaker slots and one producer. xQueueSend
+// blocks before the producer can lap a clip that the speaker still owns.
+// A pending batch is under 64 KiB plus at most one 8 KiB frame.
+struct PlaybackSlots {
+  static constexpr size_t size = 65536 + 8192, count = 8;
+  size_t index = 0;
+  size_t offset() const { return index * size; }
+  void advance() { index = (index + 1) % count; }
+};
 struct PlaybackBuffer {
   size_t used = 0, pending = 0, remaining = 0, target = 8192;
   uint32_t rate = 0;

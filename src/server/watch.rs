@@ -60,14 +60,13 @@ pub(super) async fn spoken(app: &App, client: &Identity, input: Ask, target: &st
     if !client.can(Scope::Agents) {
         return Err(Failure::Forbidden);
     }
-    let data = if target.is_empty() {
-        inbox(app)?
-            .list(client.group())
-            .await
-            .map_err(|_| Failure::Database)?
-    } else {
-        register(app, client.group(), target).await?
-    };
+    if !target.is_empty() {
+        return propose(app, client, input, target, false).await;
+    }
+    let data = inbox(app)?
+        .list(client.group())
+        .await
+        .map_err(|_| Failure::Database)?;
     store::create(
         &app.db,
         &client.id,
@@ -78,6 +77,46 @@ pub(super) async fn spoken(app: &App, client: &Identity, input: Ask, target: &st
         store::Kind::Chat,
     )
     .await
+}
+
+pub(super) async fn propose(
+    app: &App,
+    client: &Identity,
+    input: Ask,
+    target: &str,
+    group: bool,
+) -> Result<Turn> {
+    if !client.can(Scope::Agents) {
+        return Err(Failure::Forbidden);
+    }
+    inbox(app)?;
+    let mut list = vec![];
+    if let Some(s) = app.sessions() {
+        let matches = if group {
+            crate::agents::group_targets(&s, target)
+        } else {
+            crate::agents::targets(&s, target)
+        };
+        if !group && matches.len() > 1 {
+            return store::create(
+                &app.db,
+                &client.id,
+                true,
+                input,
+                "Several agents match. Which host or project?".into(),
+                vec![],
+                store::Kind::Private,
+            )
+            .await;
+        }
+        list.extend(
+            matches
+                .into_iter()
+                .filter(|a| a.state == "working" && a.round_end.is_none())
+                .cloned(),
+        );
+    }
+    super::actions::watches(app, client, input, list).await
 }
 
 pub(super) async fn create(
