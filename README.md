@@ -31,6 +31,51 @@ a spoken reply and a web lookup with source links. The readiness probe
 checks database access. A local agent briefing can work even when the
 chat provider is down.
 
+## Conversational routing
+
+To let a trusted chat model interpret natural speech, run the server with
+`--conversational`, set `FAMILIAR_CONVERSATIONAL=true`, or use the Switchyard
+`conversational=true` parameter. The default is off. Verify `conversational`
+in `familiar status`. Use a provider that supports OpenAI-style automatic
+function calling with `tool_calls` and a matching finish reason.
+
+Try asking in your own words.
+
+* “Is the Garden Fox agent still busy?” Follow up in the same thread with
+  “Give me a heads up when it wraps up.”
+* “Over in the sensors tab on lab, could we get Claude looking into why
+  the display flickers after sleep?”
+* “Jot this down in a new Switchyard note titled Garden. Try amber lenses.”
+
+Familiar offers only the tools available to that caller. The model can
+answer, ask a question, or return one structured request. Familiar checks
+the arguments, resolves spoken destinations against the live connectors,
+and returns a local result or a preview. A model cannot confirm an action.
+Check the resolved destination, newly created names and full text before
+confirming. Side2 writes, notes and model-proposed images require review.
+Explicit drawing commands still go directly to the image queue. Watches
+use the existing notification mechanism for a single matching live agent.
+Invalid or incomplete tool calls never run. The existing search planner
+separately checks public lookups using only the current question.
+
+**Privacy.** Enabling this sends the current utterance, including any
+names and dictated text, and up to four recent exchanges to the configured
+chat provider. A status follow-up can include prior user questions. The
+router omits agent replies, raw snapshots, terminal contents, private draft
+history, image jobs and connector credentials. User text can itself contain
+secrets. Keep those out of speech and chat. Local project commands, explicit
+well-formed notes, and some common status requests still bypass inference.
+
+**Voice timing.** On the live dialog socket, if neither a reply nor an
+opening sentence is ready after 1.1 seconds from the voice command, Familiar
+can play a short neutral acknowledgement. It caches that clip per voice in
+memory and leaves it out of history. Fast answers skip it. The dashboard
+plots the first answer audio, with separate timing for acknowledgements.
+`first_audio_ms` remains the first PCM of either kind. `ack_ms` and
+`answer_audio_ms` are null when the corresponding audio was never sent.
+These timings run from the end of capture at the server. They exclude
+speaker buffering on the device.
+
 ## Use the installed client
 
 ```sh
@@ -104,8 +149,8 @@ privately, keeping the registry outside source control.
   requests in RAM. Each entry includes the client ID, operation, outcome
   and server timings. No prompts, replies, audio, tokens or raw logs are
   captured here. Restarting the server clears this list. Voice timings
-  start after capture and exclude device playback. Synthesis spans all
-  clips and can overlap with generation.
+  start after capture and exclude device playback. Synthesis covers answer clips
+  and can overlap with generation. An acknowledgement is timed separately.
 * **Agents** shows the current read-only Side2 snapshot. Filters include
   host, project, task and requests for input. Stale snapshots expire.
 * **Gallery** appears when the token has an `images_for` grant. Open
@@ -153,8 +198,9 @@ familiar confirm "$ACTION_ID"  # or familiar cancel "$ACTION_ID"
 ```
 
 The server recognizes explicit English commands before chat and search.
-A recognized proposal stays local to Familiar and its configured speech
-providers. Conversation history holds placeholders and a retry fingerprint
+With conversational routing off, a recognized proposal stays local to
+Familiar and its configured speech providers. Conversation history holds
+placeholders and a retry fingerprint
 if a key was supplied. The private action is excluded from model context.
 Unrecognized speech can still be treated as ordinary chat. Keep passwords
 and sensitive dictation out of the assistant. The full preview must fit
@@ -259,6 +305,7 @@ cargo test --locked -j 4 -- --test-threads=1
 cargo build --locked --release -j 4
 python3 tests/smoke.py target/release/familiar
 python3 tests/dispatch.py target/release/familiar
+python3 tests/conversation.py target/release/familiar
 python3 tests/continuity.py target/release/familiar
 ```
 
@@ -357,11 +404,12 @@ back to the connected fleet. “Which projects can you see?” lists project
 names. Follow-ups use up to eight consecutive status questions from the
 same conversation. An unrelated chat turn ends that context.
 
-Recognized questions use local word and label matching. They do not invoke
+With conversational routing off, recognized questions use local word and
+label matching. They do not invoke
 a model or web search. A partial match is identified as such. Other phrasing
 can go to normal chat, so use the dedicated endpoint for sensitive queries.
-A spoken or typed status exchange is saved in its conversation and excluded
-from future model prompts. Reading the endpoint and tapping the envelope
+Status exchanges stay in their conversation. Only [conversational routing](#conversational-routing)
+can reuse the user question in a later model request. Reading the endpoint and tapping the envelope
 create no turns. The status endpoints have no agent controls.
 
 The [Side2 daemon](https://github.com/esko997/side2) can send its built-in
@@ -676,7 +724,8 @@ are search off and UTC. Run `familiar status` to check `search_configured`
 and `timezone`. The status flag indicates configuration only.
 
 Spoken greetings, simple story requests and a few short explanation forms
-can skip search planning. With search enabled, a short model call otherwise
+can skip search planning. Conversational routing asks for planning only
+when the model requests a public lookup. The isolated search planner
 uses the current question and local
 clock to choose news, general search or a direct answer. That decision
 does not receive previous messages. Familiar sends a generated keyword query
@@ -799,7 +848,8 @@ Read the following **text** messages and associated **binary** frames in order.
 | `D` | End of playback data. A text-only answer is valid when speech synthesis fails. |
 | `E` | The turn was interrupted or failed. Close the socket. |
 
-A complete opening sentence may play **before** `A`. The server stores
+A complete opening sentence or an optional acknowledgement may play **before** `A`.
+An acknowledgement uses a regular `L` and PCM and is absent from `A`. The server stores
 only finished exchanges. If generation fails after early audio, the listener
 may have heard a sentence without a saved exchange. Short replies and replays
 can send `A` first. The aggregate PCM limit is 2 MiB. Close to cancel.

@@ -131,6 +131,8 @@ impl Activity {
             transcription_ms: None,
             synthesis_ms: None,
             first_audio_ms: None,
+            ack_ms: None,
+            answer_audio_ms: None,
             http_status: None,
             degraded: false,
         }
@@ -151,6 +153,8 @@ pub(super) struct Event {
     pub transcription_ms: Option<u64>,
     pub synthesis_ms: Option<u64>,
     pub first_audio_ms: Option<u64>,
+    pub ack_ms: Option<u64>,
+    pub answer_audio_ms: Option<u64>,
     #[serde(skip)]
     pub degraded: bool,
 }
@@ -185,7 +189,7 @@ pub(super) async fn overview(
     let quick = app.upstream.quick.as_ref().map(|p| &p.voices);
     Ok(Json(json!({
         "version":env!("CARGO_PKG_VERSION"), "now":now(), "uptime":activity.started.elapsed().as_secs(),
-        "database_ready":db_ready, "model": config.model, "search":app.upstream.search_url.is_some(),
+        "conversational":config.conversational, "database_ready":db_ready, "model": config.model, "search":app.upstream.search_url.is_some(),
         "transcription":config.stt.is_some(), "local_decoder":app.upstream.decoder.is_some(),
         "speech":config.tts.is_some(), "fast_voices":quick, "captions":app.captions.is_some(),
         "clients":clients, "events":events, "agents":app.agents.view(),

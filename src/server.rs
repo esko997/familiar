@@ -1,4 +1,5 @@
 mod actions;
+mod conversation;
 mod dashboard;
 mod dialog;
 mod images;
@@ -87,6 +88,7 @@ struct App {
     access: Access,
     actions: actions::Actions,
     activity: dashboard::Activity,
+    acks: dialog::Acknowledgements,
     renderer: Option<images::Renderer>,
     agents: Feed,
     observer: Option<crate::observer::Observer>,
@@ -226,7 +228,7 @@ async fn status(State(app): State<Shared>, Extension(client): Extension<Identity
         voices.extend_from_slice(&piper.voices);
     }
     Json(
-        json!({"name":"Familiar","project_memory":client.can(Scope::Memory),"linked":app.access.partner(&client).is_some(),"existing_agents":app.actions.existing.is_some() && client.can(Scope::Dispatch),"workspace":app.actions.workspace.is_some() && client.can(Scope::Workspace),"dispatch":app.actions.dispatch.is_some() && client.can(Scope::Dispatch),"notes":app.actions.notes.is_some() && client.can(Scope::Notes),"image_generation":app.renderer.is_some() && client.can(Scope::Images),"voice_choices":voices,"live_captions":app.captions.is_some(),"voice_dialog":app.captions.is_some() && c.stt.is_some() && c.tts.is_some(),"quick_voice":app.upstream.quick.is_some(),"version":env!("CARGO_PKG_VERSION"),"model":c.model,
+        json!({"name":"Familiar","conversational":c.conversational,"project_memory":client.can(Scope::Memory),"linked":app.access.partner(&client).is_some(),"existing_agents":app.actions.existing.is_some() && client.can(Scope::Dispatch),"workspace":app.actions.workspace.is_some() && client.can(Scope::Workspace),"dispatch":app.actions.dispatch.is_some() && client.can(Scope::Dispatch),"notes":app.actions.notes.is_some() && client.can(Scope::Notes),"image_generation":app.renderer.is_some() && client.can(Scope::Images),"voice_choices":voices,"live_captions":app.captions.is_some(),"voice_dialog":app.captions.is_some() && c.stt.is_some() && c.tts.is_some(),"quick_voice":app.upstream.quick.is_some(),"version":env!("CARGO_PKG_VERSION"),"model":c.model,
         "device":client.id!="owner","agents_read":client.can(Scope::Agents),"watches":client.can(Scope::Agents)&&app.watches.is_some(),"agent_sessions":client.can(Scope::Agents) && app.sessions().is_some(),
         "search_configured":client.can(Scope::Search) && app.upstream.search_url.is_some(),"timezone":c.timezone,
         "spoken_turns":c.tts.is_some(), "transcription_configured":c.stt.is_some(),"speech_configured":c.tts.is_some()}),
@@ -348,14 +350,19 @@ async fn turn(
     if let Some(intent) = crate::memory::parse(&input.text) {
         return actions::memory(app, client, input, intent).await;
     }
-    if let Some(intent) = crate::notes::parse(&input.text) {
+    let conversational = app.upstream.config.conversational;
+    if let Some(intent) = crate::notes::parse(&input.text)
+        && (!conversational || intent != crate::notes::Intent::Invalid)
+    {
         return actions::propose(app, client, input, intent).await;
     }
-    if let Some(request) = crate::dispatch::workspace::parse(&input.text) {
-        return actions::workspace(app, client, input, request).await;
-    }
-    if let Some(intent) = crate::dispatch::parse(&input.text) {
-        return actions::dispatch(app, client, input, intent).await;
+    if !conversational {
+        if let Some(request) = crate::dispatch::workspace::parse(&input.text) {
+            return actions::workspace(app, client, input, request).await;
+        }
+        if let Some(intent) = crate::dispatch::parse(&input.text) {
+            return actions::dispatch(app, client, input, intent).await;
+        }
     }
     recent::context(app, client, &mut history).await?;
     history.retain(|turn| turn["private"] != true);
@@ -385,15 +392,34 @@ async fn turn(
         .take_while(|t| t["agent_status"] == true)
         .filter_map(|t| t["user"].as_str())
         .collect();
-    if let Some(target) = crate::agents::watch_target(&input.text, &previous) {
+    if let Some(target) = crate::agents::watch_target(&input.text, &previous)
+        && (!conversational
+            || target.is_empty()
+            || app
+                .sessions()
+                .is_some_and(|s| crate::agents::targets(&s, &target).len() == 1))
+    {
         return watch::spoken(app, client, input, &target).await;
     }
-    if let Some(answer) = app
-        .sessions()
-        .filter(|_| agents)
-        .and_then(|s| crate::agents::named(&s, &input.text, &previous))
-        .or_else(|| app.agents.answer(&input.text, &previous, agents))
-    {
+    let status = if conversational {
+        if crate::search::direct_spoken(&input.text) {
+            None
+        } else if agents
+            && let Some(answer) =
+                app.agents
+                    .quick_answer(app.sessions().as_ref(), &input.text, &previous)
+        {
+            Some(answer)
+        } else {
+            return conversation::respond(app, client, input, history, opening).await;
+        }
+    } else {
+        app.sessions()
+            .filter(|_| agents)
+            .and_then(|s| crate::agents::named(&s, &input.text, &previous))
+            .or_else(|| app.agents.answer(&input.text, &previous, agents))
+    };
+    if let Some(answer) = status {
         if !agents {
             return Err(Failure::Forbidden);
         }
@@ -409,6 +435,17 @@ async fn turn(
         .await;
     }
     history.retain(|t| t["agent_status"] != true);
+    chat(app, client, input, history, opening).await
+}
+
+async fn chat(
+    app: &App,
+    client: &Identity,
+    input: Ask,
+    history: Vec<Value>,
+    opening: Option<spoken::Opening>,
+) -> Result<Turn> {
+    let agents = client.can(Scope::Agents);
     let (answer, sources) = tokio::time::timeout(
         std::time::Duration::from_secs(app.upstream.config.timeout),
         app.upstream.chat(
@@ -647,6 +684,7 @@ pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
         actions: actions::Actions::open(config.connectors.as_deref())?,
         access,
         activity: dashboard::Activity::new(),
+        acks: dialog::Acknowledgements::default(),
         agents: Feed::default(),
         observer,
         watches,

@@ -153,6 +153,9 @@ pub struct Serve {
     timezone: String,
     #[arg(long, env = "FAMILIAR_MODEL", default_value = "qwen4-35b-a3b-avalon")]
     model: String,
+    /// Let the configured, trusted chat provider interpret requests using native tools.
+    #[arg(long, env = "FAMILIAR_CONVERSATIONAL", default_value_t = false)]
+    conversational: bool,
     #[arg(long, env = "FAMILIAR_STT_URL")]
     stt: Option<String>,
     #[arg(long, env = "FAMILIAR_TTS_URL")]

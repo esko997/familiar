@@ -294,13 +294,15 @@ function renderVoice() {
   const panel = $("performance");
   const turns = data.events
     .filter((e) => e.kind === "voice" && e.first_audio_ms != null)
+    .map((e) => ({ ...e, answer_audio_ms: "answer_audio_ms" in e ? e.answer_audio_ms : e.first_audio_ms }))
+    .filter((e) => e.answer_audio_ms != null)
     .slice(0, 20)
     .reverse();
   if (!turns.length) {
     panel.replaceChildren(
       empty(
         "Waiting for a voice reply",
-        "Ask your Familiar a question to see transcription and first audio times here.",
+        "Ask your Familiar a question to see transcription and answer times here.",
         "wave",
       ),
     );
@@ -313,7 +315,7 @@ function renderVoice() {
     role: "img",
     "aria-label": "Time in milliseconds for recent voice replies, oldest first",
   });
-  const top = Math.max(500, Math.ceil(Math.max(...turns.map((t) => t.first_audio_ms)) / 500) * 500);
+  const top = Math.max(500, Math.ceil(Math.max(...turns.map((t) => t.answer_audio_ms)) / 500) * 500);
   const x = (i) => (turns.length === 1 ? 275 : 62 + (442 * i) / (turns.length - 1));
   const y = (v) => 130 - (112 * v) / top;
   for (const v of [0, top / 2, top]) {
@@ -322,7 +324,7 @@ function renderVoice() {
     graph.append(text, svg("line", { x1: 62, x2: 504, y1: y(v), y2: y(v) }));
   }
   for (const [key, color] of [
-    ["first_audio_ms", "#a3b5ff"],
+    ["answer_audio_ms", "#a3b5ff"],
     ["transcription_ms", "#6eead3"],
   ]) {
     const points = turns.map((e, i) => x(i) + "," + y(e[key])).join(" ");
@@ -355,7 +357,7 @@ function renderVoice() {
       "div",
       "metrics",
       metric("Transcription", ms(last.transcription_ms), true),
-      metric("First audio", ms(last.first_audio_ms), true),
+      metric("Answer audio", ms(last.answer_audio_ms), true),
     ),
     graph,
     el(
@@ -366,7 +368,8 @@ function renderVoice() {
         " voice " +
         (turns.length === 1 ? "reply" : "replies") +
         " · Last reply " +
-        when(last.at),
+        when(last.at) +
+        (last.ack_ms != null ? " · Acknowledged at " + ms(last.ack_ms) : ""),
     ),
   );
 }
@@ -395,7 +398,8 @@ function renderLog() {
     el("div", "", clock(e.at), el("small", "", e.client)),
     el("div", "", labels[e.kind], e.voice ? el("small", "", e.voice) : ""),
     ms(e.transcription_ms),
-    ms(e.first_audio_ms),
+    ms(e.ack_ms),
+    ms("answer_audio_ms" in e ? e.answer_audio_ms : e.first_audio_ms),
     ms(e.synthesis_ms),
     ms(e.duration_ms),
     badge(
@@ -406,7 +410,7 @@ function renderLog() {
   $("log").replaceChildren(
     rows.length
       ? table(
-          ["Time", "Request", "Transcript", "First audio", "Synthesis", "Total", "Result"],
+          ["Time", "Request", "Transcript", "Ack", "Answer", "Synthesis", "Total", "Result"],
           rows,
         )
       : empty("No matching requests", "Completed voice and text requests will appear here."),

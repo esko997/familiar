@@ -49,14 +49,14 @@ address. For HTTPS, generate the pair above in `$PWD/data` and add
 to the Podman run options.
 
 ```sh
-podman build -t localhost/familiar:0.17.1 .
+podman build -t localhost/familiar:0.18.0 .
 target/release/familiar init --token-file "$PWD/data/familiar.token"
 podman run --rm --cap-drop all --security-opt no-new-privileges \
   -p 127.0.0.1:8787:8787 -v "$PWD/data:/data:Z" \
   -e FAMILIAR_LLM_URL="$LLM_URL" \
   -e FAMILIAR_STT_URL=http://host.containers.internal:8881/v1 \
   -e FAMILIAR_TTS_URL=http://host.containers.internal:8880/v1 \
-  localhost/familiar:0.17.1
+  localhost/familiar:0.18.0
 ```
 
 ## Switchyard
@@ -85,7 +85,16 @@ the existing private database. Keep a copy of the registry before adding
 a version earlier than 0.11.0.
 
 The template ID is `familiar`. Each deployed instance needs a different ID.
-Revision 25 uses Familiar 0.17.1 and keeps the [optional web search](../README.md#web-search)
+Revision 26 adds opt-in [conversational routing](../README.md#conversational-routing).
+Use `--param conversational=true` only with a trusted OpenAI-compatible
+chat provider that returns native function calls. This lets the configured
+provider interpret the current request, including spoken names, tasks and
+dictation. The default `false` retains local command parsing. Check
+`familiar status` after a restart. Try a status question, preview a launch,
+then cancel it. Prior templates can be restored with their matching
+executable. No speech bundle, device, connector or schema change is required.
+
+Revision 26 uses Familiar 0.18.0 and keeps the [optional web search](../README.md#web-search)
 settings introduced in revision 6. Set `search-url` to a trusted SearXNG endpoint ending in
 `/search` with JSON enabled. Use `off` (the default) to disable it. Set
 `timezone` to the operator's IANA zone, default UTC. No inbound search port
@@ -151,13 +160,13 @@ Quadlet or Pod files.
    that data directory as described above.
 3. Check the SHA-256 against the actual copied file. Use absolute host paths
    for RELEASE_DIR and DATA_DIR. Use an unclaimed port and a specific private
-   address. The CLI below assumes a fresh placement with template revision 18
+   address. The CLI below assumes a fresh placement with template revision 26
    available and both speech providers on the target machine.
 
 ```sh
 switchyard spec validate - < deploy/switchyard.json
-switchyard template show familiar@18
-switchyard deploy plan --template familiar@18 --instance "$INSTANCE" \
+switchyard template show familiar@26
+switchyard deploy plan --template familiar@26 --instance "$INSTANCE" \
   --host "$HOST" --address http="$ADDRESS" --port http="$PORT" \
   --dataset release="$RELEASE_DIR" --dataset data="$DATA_DIR" \
   --param release-sha="$SHA" --param llm-url="$LLM_URL" \

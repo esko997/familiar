@@ -14,7 +14,7 @@ pub const VOICES: [&str; 5] = ["af_heart", "bf_emma", "am_puck", "bm_fable", "am
 
 // Muse uses a different chat template from Qwen. Without this option its
 // default effort can consume the entire search budget before producing JSON.
-fn configure_generation(body: &mut Value) {
+pub(crate) fn configure_generation(body: &mut Value) {
     let planner = body.get("response_format").is_some();
     let muse = body["model"] == "muse-glimmer-1.5-30b";
     body["chat_template_kwargs"] = if muse {

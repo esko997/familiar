@@ -24,6 +24,7 @@ use std::{
 
 const TTL: Duration = Duration::from_secs(60);
 enum Draft {
+    Image(String),
     Note(notes::Draft),
     Memory(Box<memory::Draft>),
     Dispatch(Box<dispatch::Draft>),
@@ -32,6 +33,7 @@ enum Draft {
 impl Draft {
     fn review(&self) -> String {
         match self {
+            Self::Image(s) => format!("Generate a picture of\n{s}"),
             Self::Memory(d) => d.review(),
             Self::Note(d) => d.review(),
             Self::Dispatch(d) => d.review(),
@@ -40,6 +42,7 @@ impl Draft {
     }
     fn summary(&self) -> String {
         match self {
+            Self::Image(_) => "Check the picture description before confirming.".into(),
             Self::Memory(d) => d.summary(),
             Self::Note(d) => d.summary(),
             Self::Dispatch(d) => d.summary(),
@@ -48,6 +51,7 @@ impl Draft {
     }
     fn scope(&self) -> Scope {
         match self {
+            Self::Image(_) => Scope::Images,
             Self::Memory(_) => Scope::Memory,
             Self::Note(_) => Scope::Notes,
             Self::Dispatch(_) => Scope::Dispatch,
@@ -152,6 +156,23 @@ impl Actions {
             }
         });
     }
+}
+
+pub(super) async fn image(
+    app: &super::App,
+    client: &Identity,
+    input: Ask,
+    subject: String,
+) -> Result<Turn> {
+    if !client.can(Scope::Images) || app.renderer.is_none() {
+        return Err(Failure::Forbidden);
+    }
+    app.actions.pending.lock().unwrap().remove(&client.id);
+    if super::images::description(&format!("Draw a picture of {subject}")) != Some(subject.as_str())
+    {
+        return review(app, client, input, Err("What would you like a picture of?")).await;
+    }
+    review(app, client, input, Ok(Draft::Image(subject))).await
 }
 
 pub(super) async fn propose(
@@ -315,6 +336,26 @@ pub(super) async fn confirm(
         return Err(Failure::Forbidden);
     }
     let outcome = match p.draft {
+        Draft::Image(subject) => {
+            let renderer = app.renderer.as_ref().ok_or(Failure::Unavailable)?;
+            let ask = Ask {
+                text: format!("Draw a picture of {subject}"),
+                conversation_id: None,
+                request_id: None,
+            };
+            let queued = store::create(
+                &app.db,
+                &client.id,
+                false,
+                ask,
+                "I've queued your picture.".into(),
+                vec![],
+                store::Kind::Image,
+            )
+            .await?;
+            renderer.wake();
+            json!({"state":"queued","text":queued.text,"image_id":queued.image_id})
+        }
         Draft::Memory(draft) => {
             match memory::execute(&app.db, client.group(), &client.id, &draft).await {
                 Ok(data) => data,

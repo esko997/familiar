@@ -6,7 +6,34 @@ use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt, stream::SplitSink};
 use serde::Deserialize;
 use serde_json::json;
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+const ACK: &str = "One moment.";
+const ACK_DELAY: Duration = Duration::from_millis(1100);
+
+// One fixed, neutral clip per installed voice. Never retain utterances.
+// A validated voice is drawn from the service's small, static allowlist.
+#[derive(Default)]
+pub(super) struct Acknowledgements(Mutex<HashMap<String, Arc<[u8]>>>);
+
+impl Acknowledgements {
+    async fn clip(&self, app: &App, voice: &str) -> Option<Arc<[u8]>> {
+        if let Some(wav) = self.0.lock().unwrap().get(voice).cloned() {
+            return Some(wav);
+        }
+        let wav = app.upstream.synthesize(ACK, Some(voice)).await.ok()?;
+        let (rate, bytes) = pcm(&wav)?;
+        if bytes.len() > rate as usize * 4 || wav.len() > 256 * 1024 {
+            return None;
+        }
+        let wav: Arc<[u8]> = wav.into();
+        self.0.lock().unwrap().insert(voice.into(), wav.clone());
+        Some(wav)
+    }
+}
 use tokio::{sync::oneshot, time::timeout};
 
 type Sender = SplitSink<WebSocket, Message>;
@@ -121,7 +148,10 @@ impl Playback<'_> {
         let Ok(wav) = result else {
             return Ok(false);
         };
-        let Some((rate, samples)) = pcm(&wav) else {
+        self.play(text, &wav, false).await
+    }
+    async fn play(&mut self, text: &str, wav: &[u8], ack: bool) -> Result<bool> {
+        let Some((rate, samples)) = pcm(wav) else {
             return Ok(false);
         };
         if samples.len() > self.remaining {
@@ -132,8 +162,12 @@ impl Playback<'_> {
         send(self.out, Message::Text(format!("L{meta}").into())).await?;
         for chunk in samples.chunks(8192) {
             send(self.out, Message::Binary(chunk.to_vec().into())).await?;
-            if self.event.first_audio_ms.is_none() {
-                self.event.first_audio_ms = Some(self.event.elapsed());
+            let elapsed = self.event.elapsed();
+            self.event.first_audio_ms.get_or_insert(elapsed);
+            if ack {
+                self.event.ack_ms.get_or_insert(elapsed);
+            } else {
+                self.event.answer_audio_ms.get_or_insert(elapsed);
             }
         }
         Ok(true)
@@ -156,7 +190,7 @@ async fn reply(
         conversation_id: cmd.conversation_id,
         request_id: cmd.request_id,
     };
-    let (tx, rx) = oneshot::channel::<String>();
+    let (tx, mut rx) = oneshot::channel::<String>();
     let mut playback = Playback {
         event,
         app,
@@ -165,7 +199,23 @@ async fn reply(
         remaining: 2 * 1024 * 1024,
     };
     let opening = async {
-        let Ok(line) = rx.await else {
+        // A complete answer drops tx, while a streamed opening sends a
+        // sentence. Both win over filler, including while warming the cache.
+        let cue = async {
+            tokio::time::sleep(ACK_DELAY).await;
+            app.acks.clip(app, &cmd.voice).await
+        };
+        let first = tokio::select! {
+            biased;
+            line=&mut rx => line,
+            clip=cue, if app.upstream.config.conversational => {
+                if let Some(wav)=clip {
+                    playback.play(ACK,&wav,true).await?;
+                }
+                rx.await
+            }
+        };
+        let Ok(line) = first else {
             return Ok::<_, Failure>(None);
         };
         let ok = playback.line(&line).await?;

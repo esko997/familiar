@@ -158,6 +158,24 @@ class Stub(http.server.BaseHTTPRequestHandler):
             assert req["chat_template_kwargs"] == (
                 {"reasoning_effort": "low"} if muse else {"enable_thinking": False}
             )
+            if req.get("tool_choice") == "auto":
+                assert messages[-1]["content"] == "mock voice"
+                assert self.allow_tail.wait(5)
+                body = json.dumps(
+                    {
+                        "choices": [
+                            {
+                                "finish_reason": "stop",
+                                "message": {"content": "All clear."},
+                            }
+                        ]
+                    }
+                ).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if "response_format" in req:
                 assert req["max_tokens"] == (256 if muse else 112)
                 assert req["response_format"]["json_schema"]["name"] == "web_search"
@@ -748,6 +766,43 @@ while size := sys.stdin.buffer.read(4):
         print(
             "PASS dialog early PCM, commit, replay, tail, voice validation and interrupted generation"
         )
+    ENV["FAMILIAR_CONVERSATIONAL"] = "true"
+    with daemon(base, folder):
+        old_url = url
+        url = urllib.parse.urlsplit(ENV["FAMILIAR_URL"])
+        headers = headers.replace(old_url.netloc, url.netloc)
+        count = Stub.lines.count("One moment.")
+        for slow in (False, True, True):
+            if slow:
+                Stub.allow_tail.clear()
+            with listen("dialog") as (send, read):
+                send({"voice": "am_fenrir"})
+                if slow:
+                    # The provider cannot answer until we hear the cue.
+                    assert json.loads(read()[1:])["text"] == "One moment."
+                    assert read() == bytes(400)
+                    Stub.allow_tail.set()
+                meta = read()
+                assert meta.startswith("A")
+                reply = json.loads(meta[1:])
+                assert reply["text"] == "All clear."
+                assert json.loads(read()[1:])["text"] == reply["text"]
+                assert read() == bytes(400) and read() == "D"
+            event = request("/v1/dashboard", token=dashboard)["events"][0]
+            assert event["kind"] == "voice"
+            if slow:
+                assert event["first_audio_ms"] == event["ack_ms"]
+                assert event["ack_ms"] - event["transcription_ms"] >= 1100
+                assert event["answer_audio_ms"] >= event["ack_ms"]
+            else:
+                assert event["ack_ms"] is None
+                assert event["answer_audio_ms"] == event["first_audio_ms"]
+            assert "One moment." not in str(
+                request("/v1/conversations/" + reply["conversation_id"])
+            )
+        assert Stub.lines.count("One moment.") == count + 1
+        print("PASS adaptive acknowledgement, clip reuse, history and answer timing")
+    del ENV["FAMILIAR_CONVERSATIONAL"]
     del ENV["FAMILIAR_SPEECH_DIR"], ENV["FAMILIAR_DEVICES_FILE"]
     print("PASS live captions, auth, GPU fallback, zero side effects and fast speech")
 

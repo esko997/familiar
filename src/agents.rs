@@ -34,6 +34,10 @@ fn matching<'a>(
 
 pub fn named(s: &crate::observer::Snapshot, text: &str, prior: &[&str]) -> Option<String> {
     let q = Question::parse(text, prior)?;
+    named_question(s, &q)
+}
+
+fn named_question(s: &crate::observer::Snapshot, q: &Question) -> Option<String> {
     if q.others || !matches!(q.kind, Kind::Summary | Kind::Details) {
         return None;
     }
@@ -150,6 +154,88 @@ impl Feed {
             }
         })
     }
+    /// An unqualified fleet filter or a complete, unique label needs no
+    /// inference. Leave partial labels and unclear references for the model.
+    pub fn quick_answer(
+        &self,
+        sessions: Option<&crate::observer::Snapshot>,
+        text: &str,
+        prior: &[&str],
+    ) -> Option<String> {
+        let q = Question::parse(text, prior)?;
+        if q.others {
+            return None;
+        }
+        let fleet = prior.is_empty()
+            && q.terms.is_empty()
+            && matches!(
+                q.kind,
+                Kind::Working
+                    | Kind::Idle
+                    | Kind::Blocked
+                    | Kind::Attention
+                    | Kind::Projects
+                    | Kind::Hosts
+                    | Kind::Recent
+            );
+        if !fleet {
+            if q.kind != Kind::Summary || q.terms.is_empty() {
+                return None;
+            }
+            if let Some(snapshot) = sessions {
+                return named_question(snapshot, &q);
+            }
+        }
+        self.read(|fresh| {
+            let (s, _) = fresh?;
+            if !fleet {
+                let (matches, partial) = s.match_agents(&q.terms);
+                if partial
+                    || matches.len() != 1
+                    || intent::Utterance::new(&matches[0].task).terms() != q.terms
+                {
+                    return None;
+                }
+            }
+            Some(s.summary(&q))
+        })
+    }
+
+    /// Model-selected filters are applied to fresh local observations only.
+    /// A label is data, never reparsed as another request.
+    pub fn filtered(
+        &self,
+        sessions: Option<&crate::observer::Snapshot>,
+        filter: &str,
+        target: &str,
+    ) -> Result<String> {
+        let kind = match filter {
+            "summary" | "" => Kind::Summary,
+            "working" => Kind::Working,
+            "idle" => Kind::Idle,
+            "blocked" => Kind::Blocked,
+            "attention" => Kind::Attention,
+            "recent" => Kind::Recent,
+            "projects" => Kind::Projects,
+            "hosts" => Kind::Hosts,
+            _ => return Err(Failure::Upstream),
+        };
+        let terms = intent::Utterance::new(target).terms();
+        if !target.is_empty() && !target.eq_ignore_ascii_case("all") && terms.is_empty() {
+            return Ok("Which agent or project did you mean?".into());
+        }
+        let q = Question {
+            kind,
+            terms,
+            others: false,
+        };
+        Ok(sessions
+            .and_then(|s| named_question(s, &q))
+            .unwrap_or_else(|| {
+                self.read(|view| view.map_or_else(|| UNAVAILABLE.into(), |(s, _)| s.summary(&q)))
+            }))
+    }
+
     // Resolve status requests here. Never send snapshots to chat or search.
     pub fn answer(&self, text: &str, prior: &[&str], allowed: bool) -> Option<String> {
         let question = Question::parse(text, prior)?;
@@ -565,6 +651,31 @@ mod tests {
             {"host":"desk","project":"Garden","task":"Seedlings","state":"working","needs_input":false},
             {"host":"desk","project":"Tools","task":"Lint","state":"idle","needs_input":false}
         ]})).unwrap()
+    }
+
+    #[test]
+    fn quick_status_requires_a_fresh_complete_match() {
+        let f = Feed::default();
+        let named = "Is the Pocket dev agent still busy?";
+        assert!(f.quick_answer(None, named, &[]).is_none());
+        f.publish(example(true)).unwrap();
+        assert!(
+            f.quick_answer(None, named, &[])
+                .unwrap()
+                .contains("Pocket-dev")
+        );
+        for phrase in [
+            "Is the Pocket agent busy?",
+            "Could we get a Claude agent on it?",
+            "Tell Pocket dev to stop",
+            "Is the missing agent up?",
+        ] {
+            assert!(f.quick_answer(None, phrase, &[]).is_none(), "{phrase}");
+        }
+        assert!(
+            f.quick_answer(None, "Which agents are working?", &[])
+                .is_some()
+        );
     }
 
     #[test]

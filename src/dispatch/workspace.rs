@@ -211,7 +211,19 @@ fn select_place(
 }
 
 pub async fn prepare(ws: &Workspace, api: &Client, r: Request) -> Result<Plan, &'static str> {
-    if r.task.as_deref().is_some_and(|t| !api::valid_text(t)) {
+    if [&r.host, &r.space, &r.in_space, &r.tab, &r.in_tab, &r.name]
+        .into_iter()
+        .flatten()
+        .any(|name| !intent::valid_name(name))
+        || r.harness
+            .is_some_and(|h| !matches!(h, "codex" | "claude" | "agy"))
+        || r.space.is_some() && r.in_space.is_some()
+        || r.in_tab.is_some() && (r.space.is_some() || r.tab.is_some() || r.in_space.is_some())
+        || r.in_space.is_some() && r.tab.is_none()
+        || r.harness.is_none()
+            && (r.task.is_some() || r.name.is_some() || r.space.is_none() && r.tab.is_none())
+        || r.task.as_deref().is_some_and(|t| !api::valid_text(t))
+    {
         return Err(intent::HELP);
     }
     let (host, mut close) = spoken::host(r.host.as_deref().unwrap_or(api.host()), ws.names())

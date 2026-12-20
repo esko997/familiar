@@ -37,16 +37,18 @@ fn named(s: &str) -> bool {
     strip(s, &["called", "named", "name"]).is_some()
 }
 
-fn set(field: &mut Option<String>, value: &str) -> Option<()> {
-    let value = clean(value);
-    if field.is_some()
-        || value.is_empty()
-        || value.len() > 80
-        || !value
+pub(super) fn valid_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 80
+        && value
             .chars()
             .all(|c| c.is_alphanumeric() || " ._+-()".contains(c))
-        || !value.chars().any(char::is_alphanumeric)
-    {
+        && value.chars().any(char::is_alphanumeric)
+}
+
+fn set(field: &mut Option<String>, value: &str) -> Option<()> {
+    let value = clean(value);
+    if field.is_some() || !valid_name(value) {
         return None;
     }
     *field = Some(value.to_string());

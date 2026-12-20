@@ -60,7 +60,9 @@ def exercise(browser, url, key, operations):
                 "at": data["now"] - i * 65,
                 "duration_ms": n + 900,
                 "client": "speaker",
-                "first_audio_ms": n,
+                "first_audio_ms": n if i else 1200,
+                "answer_audio_ms": n,
+                "ack_ms": None if i else 1200,
                 "transcription_ms": 200 + i * 12,
                 "synthesis_ms": 751,
                 "outcome": "ok" if i else "degraded",
@@ -74,6 +76,8 @@ def exercise(browser, url, key, operations):
     page.route("**/v1/dashboard", metrics)
     page.click("#refresh")
     page.wait_for_selector(".chart")
+    assert "2.33 s" in page.inner_text("#performance")
+    assert "Acknowledged at 1.20 s" in page.inner_text("#performance")
     capture(page, "overview")
     page.click("#galleryNav")
     page.wait_for_selector(".picture img")
