@@ -410,3 +410,16 @@ check or reset before acceptance triggers [ESP-IDF rollback](https://docs.espres
 A 30-second timer requests a reset if setup stalls. Wi-Fi availability is
 independent of this check. Keep USB recovery available. These application
 checks do not enable hardware secure boot or flash encryption.
+
+### Talking to a hosted assistant
+
+With dedicated Side2 sessions configured, “Ask Claude, why is the sky blue?”
+sends one question. “Talk to Codex” changes the READY label to CODEX.
+CLAUDE and AGY identify the other destinations. Follow-ups in this thread
+go to that assistant until you say “Back to Familiar”. Other users of
+the same assistant share its context. Avoid speaking sensitive information.
+
+For a structured Side2 request, ask “What needs my input?” and say
+“Answer option two”. Read the full question and choice on the review
+screen. Tap Confirm to send it, or Cancel to discard it. Scheduled morning
+briefings appear under the bell silently. Ask to hear one aloud.

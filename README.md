@@ -391,7 +391,9 @@ for a different device would give it that identity's context.
 | --- | --- |
 | `chat` | Own turns and follow-ups, audio, voice sockets and signed firmware |
 | `search` | Web lookup during chat, requires `chat` |
-| `memory` | Read and review changes to saved projects. Requires `chat` |
+| `memory` | Read and review saved projects and configured shared memories. Requires `chat` |
+| `assistants` | Explicitly route to persistent hosted Side2 sessions. Requires `chat` and `link_owner` |
+| `questions` | Read Side2 choices and confirm answers. Requires `chat` and `link_owner` |
 | `dispatch` | Request, approve and reconcile scoped Side2 actions. Requires `chat` |
 | `workspace` | Review and create Side2 spaces, tabs and named agents on configured hosts. Requires `dispatch` |
 | `notes` | Propose and confirm Switchyard note creation and append. Requires `chat` |
@@ -1027,3 +1029,18 @@ pages are returned in this mode. Confirmed facts are queued in Familiar
 until the space is connected. Startup and each confirmed save drain the
 queue to `Memory/familiar-voice.md` using stable IDs. Reserve that page for
 reviewed facts. Delete a synced line to forget it. SilverBullet handles sync.
+
+### Silent daily briefing
+
+Put `{"hour":8,"minute":0}` in `briefing.json` in the private connectors
+directory. Restart Familiar with a live Side2 observer and set the IANA
+time zone for your home. At 8 AM local time the owner's linked bell inbox
+gets one silent snapshot with connected host and agent counts, and up to
+three agents waiting for input. If the observer is stale the notice says
+so. No automatic audio, model call, prompt text or terminal contents are
+involved. A restart within the hour can catch up. The next briefing
+replaces yesterday's and acknowledgement survives a restart.
+
+Say “Read my morning briefing” to hear today's snapshot, or a fresh one
+if it hasn't run yet. This doesn't dismiss the notice. The same request
+works through the CLI and MCP. Existing agent notices stay ahead of it.

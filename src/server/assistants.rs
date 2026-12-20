@@ -163,12 +163,17 @@ pub(super) async fn respond(
             "You're back with Familiar.".into()
         }
         Route::Enter(name) => {
-            if api.names().contains(&name) {
+            if api.available(name).await {
                 sqlx::query("INSERT INTO assistant_routes(owner,thread,assistant) VALUES(?,?,?) ON CONFLICT(owner,thread) DO UPDATE SET assistant=excluded.assistant")
                     .bind(&client.id).bind(&turn.conversation_id).bind(name).execute(&app.db).await?;
                 format!("Talking to {}. Say back to Familiar to stop.", label(name))
             } else {
-                format!("{} isn't set up.", label(name))
+                sqlx::query("DELETE FROM assistant_routes WHERE owner=? AND thread=?")
+                    .bind(&client.id)
+                    .bind(&turn.conversation_id)
+                    .execute(&app.db)
+                    .await?;
+                format!("{} isn't ready. You're with Familiar.", label(name))
             }
         }
         Route::Ask(name, question) => {

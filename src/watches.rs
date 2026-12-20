@@ -202,6 +202,10 @@ impl Watches {
                 "state":state,"outcome":outcome,"text":text
             }));
         }
+        if owner=="owner" && let Some((id,text,at))=sqlx::query_as::<_,(String,String,i64)>("SELECT id,body,created FROM daily_briefings WHERE acknowledged=0 AND created>unixepoch()-86400 ORDER BY day DESC LIMIT 1").fetch_optional(&self.db).await?{
+            items.insert(pending,json!({"watch_id":id,"state":"pending","outcome":"briefing","host":"","project":"","tab":"","task":"Morning briefing","created_at":at,"finished_at":at,"text":text}));
+            pending+=1;
+        }
         let text = match items.len() {
             0 => json!("No agent watches."),
             n if pending == 0 && n > 1 => json!(format!("Watching {n} agents.")),
@@ -212,13 +216,26 @@ impl Watches {
 
     pub async fn pending(&self, owner: &str) -> Result<bool> {
         Ok(sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM agent_watches WHERE owner=? AND outcome IS NOT NULL)",
+            "SELECT EXISTS(SELECT 1 FROM agent_watches WHERE owner=?1 AND outcome IS NOT NULL)
+            OR (?1='owner' AND EXISTS(SELECT 1 FROM daily_briefings WHERE acknowledged=0 AND created>unixepoch()-86400))",
         )
         .bind(owner)
         .fetch_one(&self.db)
         .await?)
     }
     pub async fn ack(&self, owner: &str, id: &str) -> Result<bool> {
+        if owner == "owner"
+            && sqlx::query(
+                "UPDATE daily_briefings SET acknowledged=1 WHERE id=? AND acknowledged=0",
+            )
+            .bind(id)
+            .execute(&self.db)
+            .await?
+            .rows_affected()
+                == 1
+        {
+            return Ok(true);
+        }
         self.remove(owner, id, true).await
     }
     pub async fn cancel(&self, owner: &str, id: &str) -> Result<bool> {

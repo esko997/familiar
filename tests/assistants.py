@@ -92,6 +92,8 @@ def check(root, base, side, guest):
         assert "Talking to Codex" in ask("Talk to Codex")
         assert "Private reply 3" in ask("And green ones?")
         assert side.writes[-1]["text"] == "And green ones?"
+        assert "isn't ready" in ask("Talk to Claude")
+        assert "Talking to Codex" in ask("Talk to Codex")
         assert "back with Familiar" in ask("Back to Familiar.")
         assert "isn't set up" in ask("Ask Claude the same thing")
         side.local[0]["session_ref"] = "private-ref.replacement"

@@ -1,5 +1,6 @@
 mod actions;
 mod assistants;
+mod briefing;
 mod conversation;
 mod dashboard;
 mod dialog;
@@ -359,6 +360,9 @@ async fn handle_turn(
     };
     if input.revise_id.is_some() {
         return conversation::revise(app, client, input).await;
+    }
+    if !explicit_image && briefing::requested(&input.text) {
+        return briefing::speak(app, client, input).await;
     }
     if !explicit_image
         && app.actions.questions.enabled()
@@ -759,6 +763,7 @@ pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
         firmware: Semaphore::new(1),
     });
     library::drain(&app).await;
+    briefing::start(&app, app.upstream.config.connectors.as_deref())?;
     let routes = Router::new()
         .route("/v1/audio/listen", get(listen))
         .route("/v1/audio/dialog", get(dialog_turn))

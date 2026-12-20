@@ -81,6 +81,11 @@ impl Assistants {
         self.config.sessions.keys().map(String::as_str).collect()
     }
 
+    pub async fn available(&self, name: &str) -> bool {
+        self.session(name)
+            .await
+            .is_ok_and(|s| s.can_message && ready(&s))
+    }
     async fn session(&self, name: &str) -> Result<Session, Problem> {
         let target = self.config.sessions.get(name).ok_or(Problem::Denied)?;
         let snap = self.api.snapshot(&self.config.host).await?;

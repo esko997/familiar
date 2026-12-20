@@ -60,3 +60,11 @@ CREATE TABLE IF NOT EXISTS memory_outbox (
     id TEXT PRIMARY KEY NOT NULL,
     body TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS daily_briefings (
+    day TEXT PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
+    body TEXT NOT NULL,
+    created INTEGER NOT NULL DEFAULT (unixepoch()),
+    acknowledged INTEGER NOT NULL DEFAULT 0
+);

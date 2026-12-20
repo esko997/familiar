@@ -26,6 +26,10 @@ async fn fixture() -> (SqlitePool, Watches) {
         .connect("sqlite::memory:")
         .await
         .unwrap();
+    sqlx::raw_sql(include_str!("../schema.sql"))
+        .execute(&db)
+        .await
+        .unwrap();
     let (_, feed) = watch::channel(None);
     let watches = Watches::start(&db, feed).await.unwrap();
     (db, watches)
@@ -66,6 +70,10 @@ async fn ownership_persistence_and_validation() {
     assert!(w.cancel("a", &id).await.unwrap());
     drop(w);
     let (_, rx) = watch::channel(None);
+    sqlx::raw_sql(include_str!("../schema.sql"))
+        .execute(&db)
+        .await
+        .unwrap();
     let w = Watches::start(&db, rx).await.unwrap();
     assert_eq!(w.list("a").await.unwrap()["watches"], json!([]));
     assert_eq!(
@@ -204,4 +212,22 @@ async fn stale_member_rolls_back_whole_group() {
             .is_err()
     );
     assert_eq!(w.list("a").await.unwrap()["watches"], json!([]));
+}
+
+#[tokio::test]
+async fn silent_owner_briefing_and_ack() {
+    let (db, w) = fixture().await;
+    let id = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO daily_briefings(day,id,body) VALUES('2026-12-20',?,'Morning update')")
+        .bind(&id)
+        .execute(&db)
+        .await
+        .unwrap();
+    assert!(w.pending("owner").await.unwrap());
+    assert!(!w.pending("visitor").await.unwrap());
+    assert!(!w.ack("visitor", &id).await.unwrap());
+    assert_eq!(w.list("owner").await.unwrap()["text"], "Morning update");
+    assert!(w.ack("owner", &id).await.unwrap());
+    assert!(!w.ack("owner", &id).await.unwrap());
+    assert!(!w.pending("owner").await.unwrap());
 }
