@@ -266,6 +266,7 @@ async fn execute(
             super::questions::handle(app, client, input, super::questions::Intent::Pick(option))
                 .await
         }
+        Call::HandbookSearch { query } => super::handbook::handle(app, client, input, query).await,
         Call::RecallMemory { query } => {
             super::library::handle(app, client, input, false, query).await
         }

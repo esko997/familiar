@@ -1044,3 +1044,34 @@ replaces yesterday's and acknowledgement survives a restart.
 Say “Read my morning briefing” to hear today's snapshot, or a fresh one
 if it hasn't run yet. This doesn't dismiss the notice. The same request
 works through the CLI and MCP. Existing agent notices stay ahead of it.
+
+### Local Generix Handbook
+
+An optional read-only connector answers “Search the handbook for lilac-hostd”
+or “Handbook lilac-ctl pkg pull”. With conversational routing the model can
+also choose `handbook_search` for a natural question. Both routes require the
+existing **search** permission. Explicit lookups run locally even when the
+chat provider or public search is offline.
+
+Build the standalone server in the [Generix Handbook](https://github.com/cl-LILAC/generix-handbook)
+checkout with `make mcp`. Stage its trusted `build/lilac-handbook-mcp` beside
+the actual Familiar executable on the read-only release mount. Use a reviewed
+v2 `handbook.json` with manual aliases under the configured connectors directory.
+The dataset supplies only the book. Keep executables out of that writable
+directory. Verify both artifact digests before replacing a release. No new
+listener, desktop access, Python runtime, bearer token or model grant is needed.
+
+At startup a missing edition leaves the connector disabled. An explicit
+Handbook request fails locally if it is unavailable. Each request launches the
+fixed sibling with an empty environment, performs the stdio MCP handshake and
+requests one user-level excerpt of up to 320 characters within three seconds.
+Only private placeholders enter conversation history. Results go to the
+caller and speech output directly. To disable the connector, remove the
+edition from the configuration and restart through the deployment manager.
+For rollback restore the prior executable and matching companion and edition.
+
+Run the integration exercise with a temporary database and loopback service.
+
+```sh
+python3 tests/handbook.py target/debug/familiar ../generix-handbook/build/lilac-handbook-mcp ../generix-handbook/build/handbook.json
+```

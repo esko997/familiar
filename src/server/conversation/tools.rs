@@ -57,6 +57,9 @@ impl Catalog {
 
     pub(super) fn for_request(app: &App, client: &Identity, text: &str) -> Self {
         let mut tools = Self::default();
+        if client.can(Scope::Search) && app.handbook.is_some() {
+            tools.add("handbook_search", "Read the local Generix Handbook for LILAC OS utilities, commands or protocols. Use the exact command name (e.g. lilac-hostd) or a few keywords. Never include private context.", &["query"], &["query"]);
+        }
         if client.can(Scope::Memory) && client.group() == "owner" && app.library.is_some() {
             tools.add("recall_memory","Search local SilverBullet for a personal preference or a remembered project fact. Give only the search keywords.",&["query"],&["query"]);
             tools.add("draft_memory","Propose saving a short personal fact in shared SilverBullet only on explicit request. Preserve the user's wording.",&["text"],&["text"]);
@@ -352,6 +355,9 @@ pub(in crate::server) enum Call {
     },
     DraftAnswer {
         option: usize,
+    },
+    HandbookSearch {
+        query: String,
     },
     RecallMemory {
         query: String,
