@@ -86,6 +86,7 @@ def exercise(browser, url, key, operations):
     capture(page, "gallery")
     page.click(".picture img")
     page.wait_for_selector("#viewer[open]")
+    page.locator("#full").evaluate("img => img.decode()")
     assert page.locator("#full").evaluate("img => img.naturalWidth") == 512
     with page.expect_download() as saved:
         page.click("#download")
