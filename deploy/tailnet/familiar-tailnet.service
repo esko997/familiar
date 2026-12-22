@@ -1,0 +1,18 @@
+[Unit]
+Description=Private TCP access to Familiar
+After=network-online.target
+
+[Service]
+EnvironmentFile=%h/.config/familiar-tailnet/config
+Environment=FAMILIAR_STATE=%h/.local/share/familiar-tailnet
+Environment=TS_NO_LOGS_NO_SUPPORT=true
+ExecStart=%h/.local/lib/familiar-tailnet/familiar-tailnet
+NoNewPrivileges=yes
+UMask=0077
+Restart=on-failure
+RestartSec=10
+MemoryMax=256M
+LimitCORE=0
+
+[Install]
+WantedBy=default.target
