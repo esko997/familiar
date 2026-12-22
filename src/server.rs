@@ -393,6 +393,22 @@ async fn handle_turn(
     {
         return assistants::respond(app, client, api, input, route).await;
     }
+    if !explicit_image
+        && client.can(Scope::Search)
+        && let Some(previous) = history.last()
+        && let Some(answer) = crate::search::provenance(&input.text, previous, &app.upstream.zone)
+    {
+        return store::create(
+            &app.db,
+            &client.id,
+            false,
+            input,
+            answer,
+            vec![],
+            store::Kind::Chat,
+        )
+        .await;
+    }
     let conversational = app.upstream.config.conversational;
     if let Some(intent) = crate::notes::parse(&input.text)
         && (!conversational || intent != crate::notes::Intent::Invalid)
@@ -469,7 +485,11 @@ async fn handle_turn(
         {
             return conversation::respond(app, client, input, history, opening).await;
         }
-        if crate::search::direct_spoken(&input.text) {
+        if crate::search::direct_spoken(&input.text)
+            || (client.can(Scope::Search)
+                && app.upstream.search_url.is_some()
+                && crate::search::briefing(&input.text).is_some())
+        {
             None
         } else if agents
             && let Some(answer) =

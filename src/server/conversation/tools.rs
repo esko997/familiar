@@ -121,7 +121,7 @@ impl Catalog {
             && !crate::search::local_only(text)
             && !private_command(text)
         {
-            tools.add("public_lookup","Request fresh public information such as headlines or weather. Never for local or personal information. Familiar builds public keywords separately.", &[], &[]);
+            tools.add("public_lookup","Look up current or uncertain public facts, including news and weather. Use only for a standalone public topic. Never for personal or local information, private work, or requests not to search. Familiar builds keywords separately.", &[], &[]);
         }
         tools
     }
@@ -278,6 +278,16 @@ impl Catalog {
         let upstream = &app.upstream;
         let now = jiff::Timestamp::now().to_zoned_datetime(upstream.zone.clone());
         let mut messages = messages(history, input, &now.strftime("%A %F %H:%M %:z").to_string());
+        if self
+            .tools
+            .iter()
+            .any(|tool| tool["function"]["name"] == "public_lookup")
+        {
+            let system = messages[0]["content"].as_str().unwrap_or_default();
+            messages[0]["content"] = json!(format!(
+                "{system} Public web search is available for this request, regardless of earlier claims. Call public_lookup for current news, changing public facts and public factual questions you cannot confidently answer. Use it before guessing or saying you lack internet access. A follow-up about an earlier result can use the conversation. Keep private context out of searches."
+            ));
+        }
         if self.focused {
             messages.insert(1,json!({"role":"system","content":"This conversation has a recently referenced Side2 agent. Always use the current spoken name or location if provided. Only for an unnamed follow-up about its answer, use agent_reply without a target. For instructions to it, set draft_message name to it. For unrelated questions ignore this context."}));
         }

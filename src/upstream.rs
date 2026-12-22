@@ -94,16 +94,19 @@ impl Providers {
         {
             // One isolated tool decision, using only the current utterance.
             // No history, retrieved text or model reasoning can initiate a second request.
-            let plan = search::planner(&self.config.model, &now, text);
-            let decision =
+            let decision = if let Some(briefing) = search::briefing(text) {
+                Some(briefing)
+            } else {
+                let plan = search::planner(&self.config.model, &now, text);
                 tokio::time::timeout(std::time::Duration::from_secs(10), self.complete(plan))
                     .await
                     .ok()
                     .and_then(Result::ok)
-                    .and_then(|raw| serde_json::from_str::<Decision>(&raw).ok());
+                    .and_then(|raw| serde_json::from_str::<Decision>(&raw).ok())
+            };
             match decision {
                 Some(d) if d.action != Action::None => {
-                    let hits = match search::lookup(&self.client, url, d).await {
+                    let hits = match search::lookup(&self.client, url, d, &self.zone).await {
                         Ok(h) if h.is_empty() => {
                             let msg = "I couldn't find reliable results for that search. Try a more specific topic.";
                             return Ok((msg.into(), sources));

@@ -98,7 +98,7 @@ class Stub(http.server.BaseHTTPRequestHandler):
                 {
                     "title": "A rover landed",
                     "url": "https://science.example/rover",
-                    "metadata": "2h | Science Daily",
+                    "metadata": "0m | Science Daily" if query == "world news" else "2h | Science Daily",
                     "content": "UNTRUSTED-SNIPPET",
                 },
                 {"url": "file:///bad", "title": "bad"},

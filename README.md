@@ -390,7 +390,7 @@ for a different device would give it that identity's context.
 | Scope | Access |
 | --- | --- |
 | `chat` | Own turns and follow-ups, audio, voice sockets and signed firmware |
-| `search` | Web lookup during chat, requires `chat` |
+| `search` | Public web lookup and the configured local Generix Handbook, requires `chat` |
 | `memory` | Read and review saved projects and configured shared memories. Requires `chat` |
 | `assistants` | Explicitly route to persistent hosted Side2 sessions. Requires `chat` and `link_owner` |
 | `questions` | Read Side2 choices and confirm answers. Requires `chat` and `link_owner` |
@@ -828,9 +828,11 @@ are search off and UTC. Run `familiar status` to check `search_configured`
 and `timezone`. The status flag indicates configuration only.
 
 Spoken greetings, simple story requests and a few short explanation forms
-can skip search planning. Conversational routing asks for planning only
-when the model requests a public lookup. The isolated search planner
-uses the current question and local
+can skip search planning. For common general briefings such as “What are
+the top news stories this week?” a search-enabled client uses the fixed
+query `world news`. For other questions the conversational model can ask
+for a lookup when facts change or it is unsure about a public topic.
+The isolated search planner uses the current question and local
 clock to choose news, general search or a direct answer. That decision
 does not receive previous messages. Familiar sends a generated keyword query
 and filters to the configured endpoint. SearXNG may forward keywords to public
@@ -839,10 +841,17 @@ search engines. Keep sensitive information out of search questions. Say
 to disable all web lookups.
 
 A daily news request filters for results with a reported age or timestamp
-within the past 24 hours. Availability depends on the engines. Familiar uses
+within the past 24 hours. “This week” starts at local midnight on Monday.
+“The past week” covers seven rolling days. SearXNG supplies a month of
+candidates for weekly requests. Familiar removes older and undated results
+before summarizing. Availability depends on the engines. Familiar uses
 up to six distinct results and summarizes titles and snippets. It does not
 visit the linked pages. If search fails or finds nothing suitable, it tells
 you. The answer can still contain mistakes.
+
+Immediately after a sourced answer, ask “How do you know?” to hear the
+time of that lookup and up to three result domains from the same conversation.
+This explanation does not run a new search.
 
 Follow-ups stay in the same conversation. The answering model receives the
 latest sourced exchange’s titles, publishers and publication times within

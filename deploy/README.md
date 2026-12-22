@@ -49,14 +49,14 @@ address. For HTTPS, generate the pair above in `$PWD/data` and add
 to the Podman run options.
 
 ```sh
-podman build -t localhost/familiar:0.24.1 .
+podman build -t localhost/familiar:0.24.2 .
 target/release/familiar init --token-file "$PWD/data/familiar.token"
 podman run --rm --cap-drop all --security-opt no-new-privileges \
   -p 127.0.0.1:8787:8787 -v "$PWD/data:/data:Z" \
   -e FAMILIAR_LLM_URL="$LLM_URL" \
   -e FAMILIAR_STT_URL=http://host.containers.internal:8881/v1 \
   -e FAMILIAR_TTS_URL=http://host.containers.internal:8880/v1 \
-  localhost/familiar:0.24.1
+  localhost/familiar:0.24.2
 ```
 
 ## Switchyard
@@ -85,6 +85,11 @@ the existing private database. Keep a copy of the registry before adding
 a version earlier than 0.11.0.
 
 The template ID is `familiar`. Each deployed instance needs a different ID.
+Revision 37 uses the same `search` grant for public questions and the
+configured Handbook on every chat client. Verify both flags with each
+client's own status request. Existing registrations carry forward.
+Back up the registry before adding search to a companion.
+
 Revision 36 adds [companion recall](../README.md#recent-chat-between-companions).
 Back up the device registry and SQLite before enabling sharing. For rollback,
 restore the previous registry before starting the old binary. It rejects
@@ -114,7 +119,7 @@ dictation. The default `false` retains local command parsing. Check
 then cancel it. Prior templates can be restored with their matching
 executable. No speech bundle, device, connector or schema change is required.
 
-Revision 36 uses Familiar 0.24.1 and keeps the [optional web search](../README.md#web-search)
+Revision 37 uses Familiar 0.24.2 and keeps the [optional web search](../README.md#web-search)
 settings introduced in revision 6. Set `search-url` to a trusted SearXNG endpoint ending in
 `/search` with JSON enabled. Use `off` (the default) to disable it. Set
 `timezone` to the operator's IANA zone, default UTC. No inbound search port
@@ -180,13 +185,13 @@ Quadlet or Pod files.
    that data directory as described above.
 3. Check the SHA-256 against the actual copied file. Use absolute host paths
    for RELEASE_DIR and DATA_DIR. Use an unclaimed port and a specific private
-   address. The CLI below assumes a fresh placement with template revision 36
+   address. The CLI below assumes a fresh placement with template revision 37
    available and both speech providers on the target machine.
 
 ```sh
 switchyard spec validate - < deploy/switchyard.json
-switchyard template show familiar@36
-switchyard deploy plan --template familiar@36 --instance "$INSTANCE" \
+switchyard template show familiar@37
+switchyard deploy plan --template familiar@37 --instance "$INSTANCE" \
   --host "$HOST" --address http="$ADDRESS" --port http="$PORT" \
   --dataset release="$RELEASE_DIR" --dataset data="$DATA_DIR" \
   --param release-sha="$SHA" --param llm-url="$LLM_URL" \
