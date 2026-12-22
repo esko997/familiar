@@ -10,18 +10,18 @@ pub(in crate::server) async fn start(app: &Shared) -> anyhow::Result<()> {
         && !sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_focus')",
         )
-        .fetch_one(&app.db)
+        .fetch_one(app.work_db())
         .await?
     {
         return Ok(());
     }
-    ledger::prune(&app.db).await?;
+    ledger::prune(app.work_db()).await?;
     let cleanup = owner.clone();
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(300)).await;
             let Some(app) = cleanup.upgrade() else { break };
-            if ledger::prune(&app.db).await.is_err() {
+            if ledger::prune(app.work_db()).await.is_err() {
                 eprintln!("Could not prune Familiar workspace")
             }
         }
@@ -36,16 +36,38 @@ pub(in crate::server) async fn start(app: &Shared) -> anyhow::Result<()> {
         .subscribe();
     let worker = owner.clone();
     tokio::spawn(async move {
+        let mut refresh = Instant::now();
         loop {
             let Some(app) = owner.upgrade() else { break };
             let cfg = app.awareness.as_ref().unwrap();
+            if !cfg.active() {
+                break;
+            }
+            if let Some(fleet) = &cfg.reader
+                && Instant::now() >= refresh
+            {
+                let ok = matches!(
+                    timeout(Duration::from_secs(3), fleet.discover()).await,
+                    Ok(Ok(_))
+                );
+                refresh = Instant::now() + Duration::from_secs(if ok { 45 } else { 6 });
+            }
+            if !cfg.active() {
+                break;
+            }
             if let Some(snapshot) = app.sessions() {
+                let members = cfg.members();
+                let mut unique = std::collections::HashSet::new();
                 let agents = snapshot
                     .agents
                     .iter()
-                    .filter(|a| cfg.hosts.contains(&a.host) && !a.harness.is_empty())
+                    .filter(|a| {
+                        members.contains(&a.host)
+                            && !a.harness.is_empty()
+                            && unique.insert(session_key(a))
+                    })
                     .collect::<Vec<_>>();
-                if ledger::observe(&app.db, &agents).await.is_err() {
+                if ledger::observe(app.work_db(), &agents).await.is_err() {
                     eprintln!("Could not update Familiar activity")
                 }
             }
@@ -73,6 +95,9 @@ pub(in crate::server) async fn start(app: &Shared) -> anyhow::Result<()> {
             ticks.tick().await;
             let Some(app) = worker.upgrade() else { break };
             let cfg = app.awareness.as_ref().unwrap();
+            if !cfg.active() {
+                break;
+            }
             if interactive(&app) || store_retry > Instant::now() {
                 continue;
             }
@@ -111,23 +136,29 @@ async fn process_one(
         return Ok(false);
     };
     let replies = &app.actions.replies;
-    let ready = ledger::ready(&app.db, cfg).await?;
+    let ready = ledger::ready(app.work_db(), cfg).await?;
     let Some((a, previous)) = ready.into_iter().find_map(|(key, old)| {
         snapshot
             .agents
             .iter()
-            .find(|a| replies.covers(&a.host) && thread(a) == key)
+            .find(|a| (cfg.reader.is_some() || replies.covers(&a.host)) && thread(a) == key)
             .map(|a| (a, old))
     }) else {
         return Ok(false);
     };
-    let evidence = timeout(Duration::from_secs(5), replies.report(a)).await;
+    let evidence = timeout(Duration::from_secs(5), async {
+        match &cfg.reader {
+            Some(fleet) => fleet.report(a).await,
+            None => replies.report(a).await,
+        }
+    })
+    .await;
     // A hold may have begun while SIDE2 was responding. In that case
     // leave this item due, so it is picked up again on the next idle tick.
-    if interactive(app) {
+    if !cfg.active() || interactive(app) {
         return Ok(false);
     }
-    ledger::checked(&app.db, a).await?;
+    ledger::checked(app.work_db(), a).await?;
     let Ok(Ok(report)) = evidence else {
         return Ok(false);
     };
@@ -143,8 +174,11 @@ async fn process_one(
     };
     let failed = d.degraded;
     d.degraded |= report.is_some() && cfg.summarizer.is_some() && !use_model;
-    if app.sessions().is_some_and(|s| s.agents.contains(a)) {
-        ledger::record(&app.db, a, &source, d).await?;
+    if cfg.active()
+        && cfg.members().contains(&a.host)
+        && app.sessions().is_some_and(|s| s.agents.contains(a))
+    {
+        ledger::record(app.work_db(), a, &source, d).await?;
     }
     Ok(failed)
 }

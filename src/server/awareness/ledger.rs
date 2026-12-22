@@ -286,7 +286,7 @@ pub(in crate::server) async fn set_mode(
     {
         return Err(Failure::NotFound);
     }
-    change(&app.db, cfg, &id, setting.mode).await?;
+    change(app.work_db(), cfg, &id, setting.mode).await?;
     Ok(Json(json!({"mode":setting.mode.key()})))
 }
 
@@ -296,7 +296,7 @@ pub(in crate::server) async fn forget(
     Path(id): Path<String>,
 ) -> Result<Json<Value>> {
     let cfg = app.workspace(&client).ok_or(Failure::Forbidden)?;
-    remove(&app.db, cfg, &id).await?;
+    remove(app.work_db(), cfg, &id).await?;
     Ok(Json(json!({"forgotten":true})))
 }
 
@@ -331,6 +331,23 @@ async fn remove(db: &SqlitePool, cfg: &Workspace, id: &str) -> Result<()> {
 }
 
 // A direct prompt check can see a new round before the observer poll.
+pub(super) async fn recent_reports(
+    db: &SqlitePool,
+    cfg: &Workspace,
+) -> Result<std::collections::HashMap<String, i64>> {
+    let rows = sqlx::query_as::<_, (String, i64)>(
+        "SELECT t.round, MAX(u.seen) FROM work_threads t JOIN work_updates u
+        ON t.thread=u.thread AND t.round=u.round AND t.report=u.report
+        WHERE t.peer IN (SELECT value FROM json_each(?)) AND t.state='working'
+          AND u.kind='progress' AND u.seen BETWEEN unixepoch()-900 AND unixepoch()
+        GROUP BY t.round",
+    )
+    .bind(cfg.allowed())
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
 pub(super) async fn current(db: &SqlitePool, a: &Agent) -> Result<Option<(i64, String)>> {
     Ok(sqlx::query_as(
         "SELECT u.seen,u.body FROM work_updates u JOIN work_threads t
@@ -452,16 +469,16 @@ pub(in crate::server) async fn inspect(
         WHERE peer IN (SELECT value FROM json_each(?)) ORDER BY observed DESC, rowid LIMIT 256",
     )
     .bind(cfg.allowed())
-    .fetch_all(&app.db)
+    .fetch_all(app.work_db())
     .await?;
     let threads=rows.iter().map(|r|json!({"id":r.get::<&str,_>("thread"),"host":r.get::<&str,_>("peer"),
         "project":r.get::<&str,_>("project"),"tab":r.get::<&str,_>("tab"),"name":r.get::<&str,_>("label"),
         "observed_at":r.get::<i64,_>("observed"),"retry":r.get::<bool,_>("retry"),"last_state":r.get::<&str,_>("state"),"mode":r.get::<&str,_>("initiative")})).collect::<Vec<_>>();
-    let (updates, next) = query(&app.db, cfg, None, page).await?;
+    let (updates, next) = query(app.work_db(), cfg, None, page).await?;
     let preferences = preferences::list(&app, cfg).await?;
     let notices = notices(&app, &client, "notify").await?;
     Ok(Json(
-        json!({"threads":threads,"updates":updates,"next":next,"preferences":preferences,"inbox":notices}),
+        json!({"pilot_until":cfg.pilot_until,"coverage":cfg.members(),"threads":threads,"updates":updates,"next":next,"preferences":preferences,"inbox":notices}),
     ))
 }
 
@@ -471,7 +488,7 @@ pub(super) async fn missing_catch_up_hosts(app: &App, cfg: &Workspace) -> Result
         AND peer IN (SELECT value FROM json_each(?)) ORDER BY peer",
     )
     .bind(cfg.allowed())
-    .fetch_all(&app.db)
+    .fetch_all(app.work_db())
     .await?;
     let current = app.sessions();
     Ok(hosts
@@ -494,7 +511,7 @@ pub(in crate::server) async fn notices(
     let data=sqlx::query("SELECT n.id,n.thread,n.state,t.label,t.peer,t.tab,t.project,n.created,t.round FROM work_notices n
         JOIN work_threads t ON n.thread=t.thread AND t.state=n.state
         WHERE t.initiative=? AND t.peer IN (SELECT value FROM json_each(?)) AND n.created>unixepoch()-86400
-        ORDER BY n.created,n.rowid").bind(mode).bind(cfg.allowed()).fetch_all(&app.db).await?;
+        ORDER BY n.created,n.rowid").bind(mode).bind(cfg.allowed()).fetch_all(app.work_db()).await?;
     let mut result = vec![];
     for row in data {
         let key: &str = row.get("thread");
@@ -547,7 +564,7 @@ pub(in crate::server) async fn acknowledge(
     };
     let r=sqlx::query("DELETE FROM work_notices WHERE id=? AND thread IN
         (SELECT thread FROM work_threads WHERE initiative=? AND peer IN (SELECT value FROM json_each(?)))")
-        .bind(id).bind(mode).bind(cfg.allowed()).execute(&app.db).await?;
+        .bind(id).bind(mode).bind(cfg.allowed()).execute(app.work_db()).await?;
     Ok(r.rows_affected() == 1)
 }
 
@@ -590,6 +607,7 @@ mod tests {
             hosts: vec!["stage".into()],
             learn_preferences: false,
             summarizer: None,
+            ..Default::default()
         };
         (db, cfg, a)
     }

@@ -9,17 +9,18 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from contextlib import ExitStack
+import time
+from contextlib import ExitStack, closing
 from pathlib import Path
 
 from smoke import ENV, cli, configure_tls, daemon, request
 
 
-def check(root, exe, fixture):
+def check(root, exe, fixture, routed):
     from agent_ws_test import cleanup_session, connect, ok, seed, wait
     from mcp_failover_test import RawMcpBridge
     from phase3_auth_mesh_test import free_tcp_port
-    from ws_v2_test import start_daemon, stop_daemon
+    from ws_v2_test import UnixWsClient, register_peer, start_daemon, stop_daemon
 
     # All sockets and credentials here belong to the temporary workspace.
     env = {
@@ -38,7 +39,9 @@ def check(root, exe, fixture):
     configure_tls(root, base)
     (root / "key.pem").chmod(0o600)
     port = free_tcp_port()
-    space, tab, private = seed(exe, root, fixture)
+    work = root / "peer" if routed else root
+    space, tab, private = seed(exe, work, fixture)
+    env["HOME"] = str(work / "home")
     with ExitStack() as stack:
         proc, ipc, path = start_daemon(
             exe,
@@ -53,30 +56,65 @@ def check(root, exe, fixture):
             ],
         )
         stack.callback(stop_daemon, proc)
-        admin, hello = connect(stack, path)
+        hub, hello = connect(stack, path)
+        admin = hub
         host = hello["peer_id"]
         url = f"wss://127.0.0.1:{port}/v2"
 
+        if routed:
+            peer, remote, remote_path = start_daemon(exe, work)
+            stack.callback(stop_daemon, peer)
+            register_peer(exe, ipc, remote)
+
+            def ready():
+                with closing(UnixWsClient(path)) as ws:
+                    return any(
+                        p["host"] == "peer2" and p["connected"] and p["supported"]
+                        for p in ws.recv_json()["agent_hosts"]
+                    )
+
+            wait(ready)
+            admin, _ = connect(stack, remote_path)
+            ipc = remote
+
         def issue(name, scopes):
             cred = ok(
-                admin, "token.issue", label="test-" + name, scopes=scopes, hosts=[host]
+                hub,
+                "token.issue",
+                label="test-" + name,
+                scopes=scopes,
+                **({} if routed else {"hosts": [host]}),
             )
             token = cfg / (name + ".token")
             token.write_text(cred["token"])
             token.chmod(0o600)
             shutil.copy(root / "cert.pem", cfg / (name + "-ca.pem"))
 
-        issue("observer", "agent:observe")
+        issue("observer", "agent:observe,fleet:route" if routed else "agent:observe")
         (cfg / "observer.json").write_text(
-            json.dumps({"url": url, "host": host, "use_agent_api": True})
+            json.dumps(
+                {
+                    "url": url,
+                    "host": host,
+                    "use_agent_api": True,
+                    "discover_peers": routed,
+                }
+            )
         )
-        for kind, scope, config in [
-            ("prompt", "prompt:read", "prompts.json"),
-            ("reply", "transcript:read", "replies.json"),
-        ]:
-            issue(kind + "-" + host, "agent:observe," + scope)
-            (cfg / config).write_text(json.dumps({host: {"url": url, "peer_id": host}}))
-        (cfg / "awareness.json").write_text(json.dumps({"hosts": [host]}))
+        if routed:
+            issue("awareness", "agent:observe,fleet:route,prompt:read,transcript:read")
+            settings = {"fleet": True, "pilot_until": int(time.time()) + 240}
+        else:
+            for kind, scope, config in [
+                ("prompt", "prompt:read", "prompts.json"),
+                ("reply", "transcript:read", "replies.json"),
+            ]:
+                issue(kind + "-" + host, "agent:observe," + scope)
+                (cfg / config).write_text(
+                    json.dumps({host: {"url": url, "peer_id": host}})
+                )
+            settings = {"hosts": [host]}
+        (cfg / "awareness.json").write_text(json.dumps(settings))
 
         snap = ok(admin, "agent.snapshot")
         sid = ok(
@@ -95,7 +133,7 @@ def check(root, exe, fixture):
         # A fabricated local rollout with a user boundary and a report. SIDE2
         # resolves it from this session, just as for the ordinary reply API.
         external = "01a29600-0000-7000-8000-00000000000b"
-        folder = root / "home" / ".codex" / "sessions" / "2026" / "12" / "20"
+        folder = work / "home" / ".codex" / "sessions" / "2026" / "12" / "20"
         folder.mkdir(parents=True, exist_ok=True)
         report = "I am testing offline directions near the entrance."
         rows = [
@@ -151,6 +189,10 @@ def check(root, exe, fixture):
         with daemon(base, root):
             wait(lambda: len(request("/v1/awareness")["updates"]) == 2, timeout=10)
             digest = json.loads(cli("awareness"))
+            if routed:
+                assert digest["coverage"] == [host, "peer2"], digest
+                assert [t["host"] for t in digest["threads"]] == ["peer2"]
+                assert digest["pilot_until"] == settings["pilot_until"]
             assert report in str(digest) and "PLAIN-USER-FIXTURE" not in str(digest)
             assert (
                 "Keep one reader"
@@ -188,16 +230,18 @@ def check(root, exe, fixture):
             assert question not in str(request("/v1/awareness"))
             assert not (private / "received").read_bytes()
             print(
-                "PASS isolated SIDE2 TLS, real transcript resolution, read-only prompt list and CLI follow-up"
+                f"PASS isolated SIDE2 TLS ({'routed' if routed else 'direct'}), real transcript resolution, read-only prompt list and CLI follow-up"
             )
 
 
 if __name__ == "__main__":
     _, _, source, binary, fixture_path = sys.argv
     sys.path.insert(0, str(Path(source).resolve() / "tests"))
-    with tempfile.TemporaryDirectory() as temporary:
-        check(
-            Path(temporary),
-            str(Path(binary).resolve()),
-            str(Path(fixture_path).resolve()),
-        )
+    for routed in (False, True):
+        with tempfile.TemporaryDirectory() as temporary:
+            check(
+                Path(temporary),
+                str(Path(binary).resolve()),
+                str(Path(fixture_path).resolve()),
+                routed,
+            )

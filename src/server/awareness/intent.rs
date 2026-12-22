@@ -9,7 +9,7 @@ pub(super) enum Intent {
     Question(String, bool),
     Options,
     Follow(String),
-    Ordinal(usize),
+    Ordinal(usize, bool),
     Source,
     Resume,
     CatchUp,
@@ -76,6 +76,9 @@ pub(super) fn parse(text: &str, active: bool) -> Option<Intent> {
             return Some(More);
         }
         "who needs me"
+        | "which of them needs me"
+        | "which ones need me"
+        | "does anyone need my input"
         | "does anyone need me"
         | "who needs my attention"
         | "who is waiting on me"
@@ -206,6 +209,41 @@ pub(super) fn parse(text: &str, active: bool) -> Option<Intent> {
     ) {
         return Some(Configure(Mode::CatchUp, t.into()));
     }
+    if active {
+        // Resolve an explicit ordinal against the spoken list before treating
+        // "the second one" as a literal session/project name.
+        let question = between(
+            s,
+            &["what did ", "what does ", "what is ", "what was "],
+            &[
+                " ask",
+                " ask me",
+                " want",
+                " need",
+                " need from me",
+                " asking",
+                " asking for",
+            ],
+        );
+        let ord = question.unwrap_or_else(|| s.strip_prefix("what about ").unwrap_or(s));
+        let ord = ord.strip_prefix("the ").unwrap_or(ord);
+        let ord = ord
+            .strip_suffix(" one")
+            .or_else(|| ord.strip_suffix(" agent"))
+            .unwrap_or(ord);
+        if let Some(n) = [
+            ["first", "1st"],
+            ["second", "2nd"],
+            ["third", "3rd"],
+            ["fourth", "4th"],
+            ["fifth", "5th"],
+        ]
+        .iter()
+        .position(|v| v.contains(&ord))
+        {
+            return Some(Ordinal(n, question.is_some()));
+        }
+    }
     if let Some(t) = between(s, &["what did "], &[" ask", " ask me"]) {
         return Some(Question(t.into(), false));
     }
@@ -274,15 +312,6 @@ pub(super) fn parse(text: &str, active: bool) -> Option<Intent> {
         }
         if question_followup(s) {
             return Some(Question(String::new(), false));
-        }
-        let ord = s.strip_prefix("what about ").unwrap_or(s);
-        let ord = ord.strip_prefix("the ").unwrap_or(ord);
-        let ord = ord.strip_suffix(" one").unwrap_or(ord);
-        if let Some(n) = ["first", "second", "third", "fourth", "fifth"]
-            .iter()
-            .position(|v| *v == ord)
-        {
-            return Some(Ordinal(n));
         }
         for p in [
             "by everybody i meant ",

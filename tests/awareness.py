@@ -63,6 +63,7 @@ class Fleet(socketserver.ThreadingMixIn, Side2):
         self.cursor = 1
         self.titles = ("Maps", "Sound")
         self.boundaries = {}
+        self.routed = False
         self.peers = {
             "hub": [],
             "stage": [
@@ -89,7 +90,12 @@ class Fleet(socketserver.ThreadingMixIn, Side2):
 
     def observe(self, conn):
         auth = conn.headers["Authorization"][7:]
-        direct = {self.existing: "stage", self.workspace: "studio"}.get(auth)
+        routed = self.routed and auth == self.existing
+        direct = (
+            None
+            if routed
+            else {self.existing: "stage", self.workspace: "studio"}.get(auth)
+        )
         while True:
             try:
                 cmd = conn.receive_frame()
@@ -97,7 +103,9 @@ class Fleet(socketserver.ThreadingMixIn, Side2):
                 return
             rid = cmd.pop("id")
             who = direct or cmd.get("host", "hub")
-            if who in (self.failed if direct else self.activity_down):
+            if routed:
+                assert cmd.pop("host", "hub") == who
+            if who in (self.failed if direct or routed else self.activity_down):
                 conn.send_frame(
                     {
                         "type": "response",
@@ -121,18 +129,20 @@ class Fleet(socketserver.ThreadingMixIn, Side2):
                     ],
                 )
             elif cmd["type"] == "prompt.list":
-                assert direct and cmd == {"type": "prompt.list"}
+                assert (direct or routed) and cmd == {"type": "prompt.list"}
                 payload = {"prompts": self.prompts[who]}
+                if routed:
+                    payload["host"] = who
             elif cmd["type"] == "transcript.subscribe":
                 assert (
-                    direct
+                    (direct or routed)
                     and cmd["limit"] == 24
                     and set(cmd) == {"type", "limit", "session_id"}
                 )
                 sid = cmd["session_id"]
                 self.reads.append((who, sid))
                 payload = {
-                    "host": "hub",
+                    "host": who if routed else "hub",
                     "session_id": sid,
                     "entries": [
                         entry("A report about the previous task."),

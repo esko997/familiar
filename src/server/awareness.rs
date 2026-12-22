@@ -4,6 +4,7 @@ mod dialogue;
 mod digest;
 mod intent;
 mod ledger;
+mod pilot;
 mod preferences;
 mod worker;
 use super::{App, Failure, Identity, Result, Scope, Shared};
@@ -20,10 +21,18 @@ pub(super) use dialogue::{read_only, resolve, respond};
 pub(super) use ledger::{acknowledge, dismiss, forget, inspect, notices, set_mode};
 pub(super) use preferences::style;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Workspace {
+    #[serde(default)]
     hosts: Vec<String>,
+    #[serde(default)]
+    fleet: bool,
+    #[serde(skip)]
+    reader: Option<crate::observer::agent_api::Fleet>,
+    pub(super) pilot_until: Option<i64>,
+    #[serde(skip)]
+    trial: Option<SqlitePool>,
     #[serde(default)]
     learn_preferences: bool,
     summarizer: Option<digest::Selector>,
@@ -42,6 +51,23 @@ fn thread(a: &Agent) -> String {
         .rsplit_once('/')
         .map_or(&id.session_id[..], |(head, _)| head);
     hash(json!([id.peer, id.daemon_id, key]))
+}
+// One daemon may appear as both the hub and a loopback peer. A peer's
+// observer gap nonce is relevant to follow-ups but not duplicate detection.
+fn session_key(a: &Agent) -> (String, String) {
+    let boot = a
+        .identity
+        .daemon_id
+        .split('/')
+        .take(2)
+        .collect::<Vec<_>>()
+        .join("/");
+    let session = a
+        .identity
+        .session_id
+        .rsplit_once('/')
+        .map_or(a.identity.session_id.as_str(), |(id, _)| id);
+    (boot, session.to_owned())
 }
 fn round(a: &Agent) -> String {
     hash(json!(a.identity))
@@ -69,6 +95,7 @@ impl Workspace {
         root: Option<&Path>,
         db: &SqlitePool,
         observer: bool,
+        history: &Path,
     ) -> anyhow::Result<Option<Self>> {
         let Some(root) = root else { return Ok(None) };
         let path = root.join("awareness.json");
@@ -79,11 +106,16 @@ impl Workspace {
             std::fs::metadata(&path)?.len() <= 16384,
             "oversized awareness configuration"
         );
-        let cfg: Self = serde_json::from_slice(&std::fs::read(path)?)
+        let mut cfg: Self = serde_json::from_slice(&std::fs::read(path)?)
             .map_err(|_| anyhow::anyhow!("invalid awareness configuration"))?;
+        let valid_source = if cfg.fleet {
+            cfg.hosts.is_empty()
+        } else {
+            (1..=16).contains(&cfg.hosts.len())
+        };
         ensure!(
             observer
-                && (1..=16).contains(&cfg.hosts.len())
+                && valid_source
                 && cfg
                     .hosts
                     .iter()
@@ -92,25 +124,49 @@ impl Workspace {
                         && h.bytes()
                             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
                         && !cfg.hosts[..n].contains(h)),
-            "awareness requires a SIDE2 observer and distinct allowed hosts"
+            "awareness requires a SIDE2 observer and either fleet discovery or distinct allowed hosts"
         );
         if let Some(model) = &cfg.summarizer {
             model.validate()?;
         }
+        if let Some(until) = cfg.pilot_until {
+            if until <= now() {
+                return Ok(None);
+            }
+            ensure!(until <= now() + 48 * 3600, "pilot cannot exceed 48 hours");
+            cfg.trial = Some(pilot::open(history, until).await?);
+        }
+        if cfg.fleet {
+            cfg.reader = Some(crate::observer::agent_api::Fleet::open(root)?);
+        }
         sqlx::raw_sql(include_str!("awareness/schema.sql"))
-            .execute(db)
+            .execute(cfg.trial.as_ref().unwrap_or(db))
             .await?;
         Ok(Some(cfg))
     }
+    fn active(&self) -> bool {
+        self.pilot_until.is_none_or(|until| now() < until)
+    }
+    fn members(&self) -> Vec<String> {
+        self.reader
+            .as_ref()
+            .map_or_else(|| self.hosts.clone(), |f| f.members())
+    }
     fn allowed(&self) -> String {
-        json!(self.hosts).to_string()
+        json!(self.members()).to_string()
     }
 }
 impl App {
+    fn work_db(&self) -> &SqlitePool {
+        self.awareness
+            .as_ref()
+            .and_then(|cfg| cfg.trial.as_ref())
+            .unwrap_or(&self.db)
+    }
     pub(super) fn workspace(&self, client: &Identity) -> Option<&Workspace> {
         self.awareness
             .as_ref()
-            .filter(|_| client.can(Scope::Awareness))
+            .filter(|cfg| cfg.active() && client.can(Scope::Awareness))
     }
 }
 // Block public lookup for personal work paraphrases before the model makes
@@ -166,10 +222,11 @@ pub(super) fn private_topic(app: &App, client: &Identity, text: &str) -> bool {
     ]) {
         return false;
     }
-    cfg.hosts.iter().any(|host| has(&[&intent::words(host)]))
+    let members = cfg.members();
+    members.iter().any(|host| has(&[&intent::words(host)]))
         || app.sessions().is_some_and(|view| {
             view.agents.iter().any(|a| {
-                cfg.hosts.contains(&a.host)
+                members.contains(&a.host)
                     && [&a.project, &a.tab, &a.task]
                         .into_iter()
                         .any(|label| !label.is_empty() && has(&[&intent::words(label)]))

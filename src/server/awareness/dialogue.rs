@@ -1,8 +1,9 @@
 use super::intent::{self, Intent};
 use super::*;
 use crate::{Ask, Turn, observer::agent_api::Question, store};
+use futures_util::{StreamExt, stream};
 use std::collections::HashSet;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout_at};
 
 // Pins are ordered exactly as spoken. We retain no question or reply text.
 // A list and the selected entry survive a detour independently of chat.
@@ -58,23 +59,28 @@ impl Context {
         channel: Option<&str>,
         previous: Option<&Value>,
     ) -> Result<Self> {
-        let rows = sqlx::query_as::<_, (String, String)>(
-            "SELECT t.id,f.refs FROM work_focus f JOIN turns t ON t.id=f.turn_id
-            WHERE t.owner IN (SELECT value FROM json_each(?)) AND f.created BETWEEN unixepoch()-1199 AND unixepoch()
-            ORDER BY (t.thread=?) DESC, t.seq DESC LIMIT 24",
+        let rows = sqlx::query_as::<_, (String, String, bool)>(
+            "SELECT t.id,f.refs,t.seq=(SELECT max(seq) FROM turns WHERE owner IN
+                (SELECT value FROM json_each(?1))) AS latest
+            FROM work_focus f JOIN turns t ON t.id=f.turn_id
+            WHERE t.owner IN (SELECT value FROM json_each(?1)) AND f.created BETWEEN unixepoch()-1199 AND unixepoch()
+            ORDER BY latest DESC, (t.thread=?2) DESC, t.seq DESC LIMIT 24",
         )
         .bind(json!(app.access.companions()).to_string())
         .bind(channel)
-        .fetch_all(&app.db)
+        .fetch_all(app.work_db())
         .await?;
         let mut ctx = Context::default();
-        for (id, data) in rows {
+        let members = cfg.members();
+        for (id, data, latest) in rows {
             let frame: Frame = serde_json::from_str(&data).map_err(|_| Failure::Database)?;
-            if !frame.pins.iter().all(|r| cfg.hosts.contains(&r.host)) {
-                continue;
+            if !frame.pins.iter().all(|r| members.contains(&r.host)) {
+                // A missing peer must never shift "the second one" to an
+                // unrelated, older list, even after a configuration change.
+                break;
             }
             if ctx.past.is_empty() {
-                ctx.active = previous.is_some_and(|p| p["turn_id"] == id);
+                ctx.active = latest || previous.is_some_and(|p| p["turn_id"] == id);
             }
             ctx.past.push(frame);
         }
@@ -96,7 +102,8 @@ impl Context {
             }
         }
         if let Some(s) = app.sessions() {
-            for a in s.agents.iter().filter(|a| cfg.hosts.contains(&a.host)) {
+            let members = cfg.members();
+            for a in s.agents.iter().filter(|a| members.contains(&a.host)) {
                 for label in [&a.task, &a.project, &a.tab, &a.host] {
                     consider(label)
                 }
@@ -165,8 +172,16 @@ pub(in crate::server) async fn respond(
     let kind = answer.frame.map_or(store::Kind::Private, |f| {
         store::Kind::Work(json!(f).to_string(), answer.seen)
     });
-    let mut turn =
-        store::create(&app.db, &client.id, false, input, answer.text, vec![], kind).await?;
+    let mut turn = store::create(
+        app.work_db(),
+        &client.id,
+        false,
+        input,
+        answer.text,
+        vec![],
+        kind,
+    )
+    .await?;
     // Reading a work question does not select a pending answer on this device.
     app.actions
         .context
@@ -216,6 +231,7 @@ impl Row {
 }
 
 struct Live {
+    checked: usize,
     rows: Vec<Row>,
     missing: Vec<String>,
     partial: Vec<String>,
@@ -224,23 +240,51 @@ struct Live {
 impl Live {
     async fn check(app: &App, cfg: &Workspace) -> Self {
         let mut live = Self {
+            checked: 0,
             rows: vec![],
             missing: vec![],
             partial: vec![],
         };
-        let results = futures_util::future::join_all(cfg.hosts.iter().map(|h| {
-            timeout(
-                Duration::from_millis(1800),
-                app.actions.questions.inspect(h),
-            )
+        // Check membership on the same read-only grant used for questions.
+        // A cached empty directory cannot prove that nobody needs attention.
+        let deadline = Instant::now() + Duration::from_millis(1800);
+        let routes = if let Some(fleet) = &cfg.reader {
+            match timeout_at(deadline, fleet.discover()).await {
+                Ok(Ok(routes)) => routes,
+                _ => return live,
+            }
+        } else {
+            cfg.hosts.iter().map(|h| (h.clone(), true)).collect()
+        };
+        let results = stream::iter(routes.into_iter().map(|(host, connected)| async move {
+            let rows = if connected && cfg.active() {
+                timeout_at(deadline, async {
+                    match &cfg.reader {
+                        Some(fleet) => fleet.inspect(&host).await,
+                        None => app.actions.questions.inspect(&host).await,
+                    }
+                })
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+            } else {
+                None
+            };
+            (host, connected, rows)
         }))
+        .buffered(8)
+        .collect::<Vec<_>>()
         .await;
         let snapshot = app.sessions();
         let mut identities = HashSet::new();
-        for (host, result) in cfg.hosts.iter().zip(results) {
+        for (ref host, connected, result) in results {
+            if !connected {
+                live.missing.push(host.clone());
+                continue;
+            }
             let view = snapshot.as_ref().filter(|s| s.hosts.contains(host));
             let mut rows = match result {
-                Ok(Ok(rows)) => rows
+                Some(rows) => rows
                     .into_iter()
                     .map(|(a, questions)| Row {
                         a,
@@ -268,6 +312,7 @@ impl Live {
                     }
                 },
             };
+            live.checked += 1;
             for row in &mut rows {
                 // Preserve any observer gap nonce for this exact incarnation.
                 if let Some(a) = view.and_then(|s| {
@@ -286,27 +331,37 @@ impl Live {
             live.rows.extend(rows.into_iter().filter(|r| {
                 !r.a.harness.is_empty()
                     && r.a.state != "exited"
-                    && identities.insert((
-                        r.a.identity.daemon_id.clone(),
-                        r.a.identity.session_id.clone(),
-                    ))
+                    && identities.insert(session_key(&r.a))
             }));
         }
-        live.rows.sort_by(|x, y| {
+        // An agent name or host isn't a priority signal. Surface pending
+        // input first, then active work with recent, verified evidence.
+        // A failed optional ranking query must not hide a live question.
+        let recent = ledger::recent_reports(app.work_db(), cfg)
+            .await
+            .unwrap_or_default();
+        live.rows.sort_by_cached_key(|row| {
+            let a = &row.a;
+            let priority = if row.waiting() {
+                0
+            } else if a.state == "working" {
+                1
+            } else {
+                2
+            };
+            let report = if priority == 1 {
+                recent.get(&round(a)).copied()
+            } else {
+                None
+            };
             (
-                !x.waiting(),
-                &x.a.task,
-                &x.a.host,
-                &x.a.tab,
-                &x.a.identity.session_id,
+                priority,
+                std::cmp::Reverse(report),
+                a.task.clone(),
+                a.host.clone(),
+                a.tab.clone(),
+                a.identity.session_id.clone(),
             )
-                .cmp(&(
-                    !y.waiting(),
-                    &y.a.task,
-                    &y.a.host,
-                    &y.a.tab,
-                    &y.a.identity.session_id,
-                ))
         });
         live
     }
@@ -402,7 +457,7 @@ pub(in crate::server) async fn resolve(
             WHERE t.owner IN (SELECT value FROM json_each(?)) ORDER BY t.seq DESC LIMIT 1",
         )
         .bind(json!(app.access.companions()).to_string())
-        .fetch_optional(&app.db)
+        .fetch_optional(app.work_db())
         .await?;
         if ctx.past.is_empty()
             || (last_is_work != Some(true) && !intent::words(&input.text).contains("work"))
@@ -414,8 +469,9 @@ pub(in crate::server) async fn resolve(
         && !target.is_empty()
         && ctx.find(target).is_none()
         && !app.sessions().is_some_and(|s| {
+            let members = cfg.members();
             s.agents.iter().any(|a| {
-                cfg.hosts.contains(&a.host)
+                members.contains(&a.host)
                     && intent::matches(target, &a.task, &a.project, &a.tab, &a.host)
             })
         })
@@ -550,12 +606,9 @@ async fn answer(
         _ => {}
     }
     let live = Live::check(app, cfg).await;
-    let all_down = live.missing.len() == cfg.hosts.len();
+    let all_down = live.checked == 0;
     if all_down {
-        frame.evidence = format!(
-            "I couldn't reach any configured SIDE2 host on {}.",
-            when(app, now())
-        );
+        frame.evidence = format!("I couldn't check the SIDE2 fleet on {}.", when(app, now()));
         return Ok(Response::work(
             "I can't check the agents right now. I can look for a saved report.",
             frame,
@@ -565,7 +618,10 @@ async fn answer(
     match request {
         More => {
             if frame.remaining.is_empty() {
-                return Ok(Response::work("That's everyone on that list.", frame));
+                return Ok(Response::work(
+                    format!("That's everyone on that list.{}", live.coverage()),
+                    frame,
+                ));
             }
             // Do not add a newcomer, lose the original order, or substitute a
             // new session that happens to use the same name.
@@ -599,14 +655,16 @@ async fn answer(
                 )));
             }
             if !target.is_empty() && candidates.iter().all(|r| !r.waiting()) {
-                let checked = candidates.iter().all(|r| r.verified);
+                let checked = candidates.iter().all(|r| r.verified)
+                    && live.missing.is_empty()
+                    && live.partial.is_empty();
                 let text = if checked {
                     "I don't see a request for your input there."
                 } else {
                     "I couldn't verify the open questions there."
                 };
                 return Ok(Response::work(
-                    text,
+                    format!("{text}{}", live.coverage()),
                     Frame {
                         pins: candidates.iter().take(3).map(|r| r.pin()).collect(),
                         evidence: format!(
@@ -662,7 +720,7 @@ async fn answer(
                     "I couldn't verify that thread. I left the setting alone.",
                 ));
             }
-            ledger::change(&app.db, cfg, &pin.thread, mode).await?;
+            ledger::change(app.work_db(), cfg, &pin.thread, mode).await?;
             let response = match mode {
                 ledger::Mode::Notify => {
                     format!("I'll put changes from {} in your silent inbox.", pin.name)
@@ -675,12 +733,12 @@ async fn answer(
             };
             Ok(Response::plain(response))
         }
-        Ordinal(index) => {
+        Ordinal(index, question) => {
             if index >= frame.pins.len() {
                 return Ok(Response::work("I didn't mention that many agents.", frame));
             }
             frame.selected = Some(index);
-            let detail = if frame.asking {
+            let detail = if question || frame.asking {
                 Detail::Question
             } else {
                 Detail::Status
@@ -778,7 +836,7 @@ async fn describe(app: &App, row: &Row, label: &str) -> Result<(String, String)>
         "idle" => "is idle",
         _ => "has no reported activity",
     };
-    if let Some((at, report)) = ledger::current(&app.db, a).await? {
+    if let Some((at, report)) = ledger::current(app.work_db(), a).await? {
         let ago = when(app, at);
         let source = format!("{status} I first saw that agent's report on {ago}.");
         // A report is attributed, never treated as a successful operation.
@@ -798,7 +856,7 @@ async fn describe(app: &App, row: &Row, label: &str) -> Result<(String, String)>
 async fn overview(app: &App, live: &Live, rows: Vec<&Row>, waiting: bool) -> Result<Response> {
     if rows.is_empty() {
         let s = if waiting {
-            if live.partial.is_empty() {
+            if live.partial.is_empty() && live.missing.is_empty() {
                 "I didn't find anyone waiting on the hosts I checked."
             } else {
                 "I can't verify who's waiting everywhere."
@@ -1019,7 +1077,7 @@ async fn past(
         return Ok(Response::plain("Which project should I look back at?"));
     }
     let rows = ledger::recall(
-        &app.db,
+        app.work_db(),
         cfg,
         ledger::Filter {
             key: pinned.map(|p| &p.thread[..]),

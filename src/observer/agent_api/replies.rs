@@ -1,5 +1,5 @@
-//! A transcript subscription lasts for one snapshot. Never route it over the
-//! hub or accept a path, session ID or endpoint supplied by the language model.
+//! A transcript subscription lasts for one snapshot. Normal reply reads stay
+//! direct. Only the dedicated fleet reader may route a progress snapshot.
 use super::*;
 use crate::observer::Agent;
 
@@ -67,30 +67,39 @@ impl Replies {
     async fn transcript(&self, agent: &Agent, progress: bool) -> Result<Value, Problem> {
         let host = &agent.identity.peer;
         let endpoint = self.0.get(host).ok_or(Problem::Unsupported)?;
-        let host = &endpoint.host;
-        let mut socket = endpoint.connect().await.map_err(|_| Problem::Unavailable)?;
-        handshake(&mut socket, host).await?;
-        let snapshot = json!({"type":"agent.snapshot"});
-        let before = Snapshot::parse(
-            host,
-            rpc(&mut socket, host, host, snapshot.clone(), false).await?,
-        )?;
-        let sid = verify(&before, agent, progress)?;
-        let data = rpc(
-            &mut socket,
-            host,
-            host,
-            json!({"type":"transcript.subscribe","session_id":sid,"limit":if progress {24} else {4}}),
-            false,
-        )
-        .await?;
-        if data["host"] != *host || data["session_id"] != sid {
-            return Err(Problem::Conflict);
-        }
-        let after = Snapshot::parse(host, rpc(&mut socket, host, host, snapshot, false).await?)?;
-        verify(&after, agent, progress)?;
-        Ok(data)
+        read_session(endpoint, &endpoint.host, agent, progress).await
     }
+}
+
+pub(super) async fn read_session(
+    endpoint: &Endpoint,
+    host: &str,
+    agent: &Agent,
+    progress: bool,
+) -> Result<Value, Problem> {
+    let hub = &endpoint.host;
+    let mut socket = endpoint.connect().await.map_err(|_| Problem::Unavailable)?;
+    handshake(&mut socket, hub).await?;
+    let snapshot = json!({"type":"agent.snapshot"});
+    let before = Snapshot::parse(
+        host,
+        rpc(&mut socket, hub, host, snapshot.clone(), false).await?,
+    )?;
+    let sid = verify(&before, agent, progress)?;
+    let data = rpc(
+        &mut socket,
+        hub,
+        host,
+        json!({"type":"transcript.subscribe","session_id":sid,"limit":if progress {24} else {4}}),
+        false,
+    )
+    .await?;
+    if data["host"] != host || data["session_id"] != sid {
+        return Err(Problem::Conflict);
+    }
+    let after = Snapshot::parse(host, rpc(&mut socket, hub, host, snapshot, false).await?)?;
+    verify(&after, agent, progress)?;
+    Ok(data)
 }
 
 fn verify<'a>(s: &'a Snapshot, a: &Agent, progress: bool) -> Result<&'a str, Problem> {
@@ -158,7 +167,7 @@ fn withheld(entry: &Value) -> bool {
     .any(|s| words.contains(s))
 }
 
-fn report(data: &Value, active: bool) -> Result<Option<String>, Problem> {
+pub(super) fn report(data: &Value, active: bool) -> Result<Option<String>, Problem> {
     let entries = data["entries"]
         .as_array()
         .filter(|v| v.len() <= 24)

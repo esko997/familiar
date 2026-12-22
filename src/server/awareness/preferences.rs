@@ -61,7 +61,7 @@ pub(super) async fn list(app: &App, cfg: &Workspace) -> Result<Vec<Value>> {
         WHERE owner IN (SELECT value FROM json_each(?)) ORDER BY changed DESC,name",
     )
     .bind(json!(app.access.companions()).to_string())
-    .fetch_all(&app.db)
+    .fetch_all(app.work_db())
     .await?;
     Ok(rows
         .into_iter()
@@ -102,7 +102,7 @@ pub(super) async fn handle(
     if let Some((name, value)) = statement(text) {
         sqlx::query("INSERT INTO familiar_preferences(name,value,owner) VALUES(?,?,?)
             ON CONFLICT(name) DO UPDATE SET value=excluded.value,owner=excluded.owner,changed=unixepoch()")
-            .bind(name).bind(value).bind(&client.id).execute(&app.db).await?;
+            .bind(name).bind(value).bind(&client.id).execute(app.work_db()).await?;
         return Ok(Some(match value {
             "brief" => "I'll keep my answers short.".into(),
             "detailed" => "I'll give you a little more detail.".into(),
@@ -134,7 +134,7 @@ pub(super) async fn handle(
         )
         .bind(key)
         .bind(json!(app.access.companions()).to_string())
-        .execute(&app.db)
+        .execute(app.work_db())
         .await?;
         return Ok(Some(
             if deleted.rows_affected() > 0 {

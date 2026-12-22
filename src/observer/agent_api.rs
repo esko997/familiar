@@ -2,6 +2,8 @@
 //! owns confirmation and durable receipts. Never retry writes on a lost reply.
 mod assistants;
 pub use assistants::Assistants;
+mod fleet;
+pub use fleet::Fleet;
 mod model;
 mod observe;
 mod questions;

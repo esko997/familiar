@@ -49,14 +49,14 @@ address. For HTTPS, generate the pair above in `$PWD/data` and add
 to the Podman run options.
 
 ```sh
-podman build -t localhost/familiar:0.24.2 .
+podman build -t localhost/familiar:0.25.0 .
 target/release/familiar init --token-file "$PWD/data/familiar.token"
 podman run --rm --cap-drop all --security-opt no-new-privileges \
   -p 127.0.0.1:8787:8787 -v "$PWD/data:/data:Z" \
   -e FAMILIAR_LLM_URL="$LLM_URL" \
   -e FAMILIAR_STT_URL=http://host.containers.internal:8881/v1 \
   -e FAMILIAR_TTS_URL=http://host.containers.internal:8880/v1 \
-  localhost/familiar:0.24.2
+  localhost/familiar:0.25.0
 ```
 
 ## Switchyard
@@ -85,6 +85,26 @@ the existing private database. Keep a copy of the registry before adding
 a version earlier than 0.11.0.
 
 The template ID is `familiar`. Each deployed instance needs a different ID.
+Revision 38 uses Familiar 0.25.0. [SIDE2 awareness](../docs/awareness.md)
+is optional. Back up the device registry, the previous release digest and a
+consistent SQLite snapshot first. Verify the advertised chat model and
+the direct TLS trust chain before switching. The ordinary launch parameters,
+data and release mounts, and network configuration stay the same.
+
+For a trial, use a fixed `pilot_until` in UTC seconds and a dedicated
+server-side read grant expiring with the trial. Confirm both trusted devices
+report `awareness: true` and the same cutoff. Check a third, ungranted
+client where available. Ensure private questions are excluded from chat
+history and that the digest lives in the separate trial file. Validate
+spoken responses with a harmless question.
+
+To stop early, revoke only the trial's SIDE2 token, remove the awareness
+connector and grant changes, and restart the service through its deployment
+manager. A rollback to an older binary also needs the previous registry
+because it rejects the newer scope. Keep the latest ordinary database,
+including chat during the trial. Retain the isolated trial file privately
+for review until the owner decides whether to discard it.
+
 Revision 37 uses the same `search` grant for public questions and the
 configured Handbook on every chat client. Verify both flags with each
 client's own status request. Existing registrations carry forward.
@@ -185,13 +205,13 @@ Quadlet or Pod files.
    that data directory as described above.
 3. Check the SHA-256 against the actual copied file. Use absolute host paths
    for RELEASE_DIR and DATA_DIR. Use an unclaimed port and a specific private
-   address. The CLI below assumes a fresh placement with template revision 37
+   address. The CLI below assumes a fresh placement with template revision 38
    available and both speech providers on the target machine.
 
 ```sh
 switchyard spec validate - < deploy/switchyard.json
-switchyard template show familiar@37
-switchyard deploy plan --template familiar@37 --instance "$INSTANCE" \
+switchyard template show familiar@38
+switchyard deploy plan --template familiar@38 --instance "$INSTANCE" \
   --host "$HOST" --address http="$ADDRESS" --port http="$PORT" \
   --dataset release="$RELEASE_DIR" --dataset data="$DATA_DIR" \
   --param release-sha="$SHA" --param llm-url="$LLM_URL" \

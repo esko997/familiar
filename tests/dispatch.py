@@ -76,6 +76,7 @@ class Connection(http.server.BaseHTTPRequestHandler):
                 "peer_id": "hub",
                 "protocol": "side2.v2",
                 "capabilities": ["agent.v1"],
+                **getattr(self.server, "welcome", {}),
             }
         )
         if hasattr(self.server, "observe"):

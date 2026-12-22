@@ -245,7 +245,7 @@ async fn status(State(app): State<Shared>, Extension(client): Extension<Identity
         voices.extend_from_slice(&piper.voices);
     }
     Json(
-        json!({"name":"Familiar","awareness":app.workspace(&client).is_some(),"handbook":app.handbook.is_some() && client.can(Scope::Search),"library":app.library.is_some() && client.group()=="owner" && client.can(Scope::Memory),"questions":app.actions.questions.enabled() && client.can(Scope::Questions),"assistants":app.actions.assistants.as_ref().filter(|_|client.can(Scope::Assistants)).map(|api|api.names()).unwrap_or_default(),"conversational":c.conversational,"project_memory":client.can(Scope::Memory),"linked":app.access.partner(&client).is_some(),"shared_recent":app.access.companion(&client).is_some(),"existing_agents":app.actions.existing.is_some() && client.can(Scope::Dispatch),"workspace":app.actions.workspace.is_some() && client.can(Scope::Workspace),"dispatch":app.actions.dispatch.is_some() && client.can(Scope::Dispatch),"notes":app.actions.notes.is_some() && client.can(Scope::Notes),"image_generation":app.renderer.is_some() && client.can(Scope::Images),"voice_choices":voices,"live_captions":app.captions.is_some(),"voice_dialog":app.captions.is_some() && c.stt.is_some() && c.tts.is_some(),"quick_voice":app.upstream.quick.is_some(),"version":env!("CARGO_PKG_VERSION"),"model":c.model,
+        json!({"name":"Familiar","awareness":app.workspace(&client).is_some(),"awareness_pilot_until":app.workspace(&client).and_then(|a| a.pilot_until),"handbook":app.handbook.is_some() && client.can(Scope::Search),"library":app.library.is_some() && client.group()=="owner" && client.can(Scope::Memory),"questions":app.actions.questions.enabled() && client.can(Scope::Questions),"assistants":app.actions.assistants.as_ref().filter(|_|client.can(Scope::Assistants)).map(|api|api.names()).unwrap_or_default(),"conversational":c.conversational,"project_memory":client.can(Scope::Memory),"linked":app.access.partner(&client).is_some(),"shared_recent":app.access.companion(&client).is_some(),"existing_agents":app.actions.existing.is_some() && client.can(Scope::Dispatch),"workspace":app.actions.workspace.is_some() && client.can(Scope::Workspace),"dispatch":app.actions.dispatch.is_some() && client.can(Scope::Dispatch),"notes":app.actions.notes.is_some() && client.can(Scope::Notes),"image_generation":app.renderer.is_some() && client.can(Scope::Images),"voice_choices":voices,"live_captions":app.captions.is_some(),"voice_dialog":app.captions.is_some() && c.stt.is_some() && c.tts.is_some(),"quick_voice":app.upstream.quick.is_some(),"version":env!("CARGO_PKG_VERSION"),"model":c.model,
         "device":client.id!="owner","agents_read":client.can(Scope::Agents),"watches":client.can(Scope::Agents)&&app.watches.is_some(),"agent_sessions":client.can(Scope::Agents) && app.sessions().is_some(),
         "search_configured":client.can(Scope::Search) && app.upstream.search_url.is_some(),"timezone":c.timezone,
         "spoken_turns":c.tts.is_some(), "transcription_configured":c.stt.is_some(),"speech_configured":c.tts.is_some()}),
@@ -810,8 +810,13 @@ pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
         Some(o) => Some(crate::watches::Watches::open(&db, o).await?),
         None => None,
     };
-    let awareness =
-        awareness::Workspace::open(config.connectors.as_deref(), &db, observer.is_some()).await?;
+    let awareness = awareness::Workspace::open(
+        config.connectors.as_deref(),
+        &db,
+        observer.is_some(),
+        &config.database,
+    )
+    .await?;
     let app = Arc::new(App {
         awareness,
         renderer,

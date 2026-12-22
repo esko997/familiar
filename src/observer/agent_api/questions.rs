@@ -179,15 +179,21 @@ impl Questions {
     async fn fetch(label: &str, e: &Endpoint) -> Result<Page, Problem> {
         let host = &e.host;
         let mut ws = e.connect().await.map_err(|_| Problem::Unavailable)?;
-        Self::read(label, host, &mut ws).await
+        Self::read(label, host, host, &mut ws).await
     }
     async fn read<S: AsyncRead + AsyncWrite + Unpin>(
         label: &str,
+        hub: &str,
         host: &str,
         ws: &mut WebSocketStream<S>,
     ) -> Result<Page, Problem> {
-        handshake(ws, host).await?;
-        let data = rpc(ws, host, host, json!({"type":"prompt.list"}), false).await?;
+        handshake(ws, hub).await?;
+        let data = rpc(ws, hub, host, json!({"type":"prompt.list"}), false).await?;
+        // Remote listings identify their route. Older direct daemons may
+        // omit it, in which case the authenticated connection is the route.
+        if (host != hub || data.get("host").is_some()) && data["host"] != host {
+            return Err(Problem::Conflict);
+        }
         let prompts: Vec<Prompt> =
             serde_json::from_value(data["prompts"].clone()).map_err(|_| Problem::Invalid)?;
         if prompts.len() > 256 {
@@ -195,7 +201,7 @@ impl Questions {
         }
         let snap = Snapshot::parse(
             host,
-            rpc(ws, host, host, json!({"type":"agent.snapshot"}), false).await?,
+            rpc(ws, hub, host, json!({"type":"agent.snapshot"}), false).await?,
         )?;
         let mut result = vec![];
         let mut ids = std::collections::HashSet::new();
@@ -233,6 +239,17 @@ impl Questions {
     pub async fn inspect(&self, label: &str) -> Result<Vec<(Agent, Vec<Question>)>, Problem> {
         let endpoint = self.0.get(label).ok_or(Problem::Unsupported)?;
         let page = Self::fetch(label, endpoint).await?;
+        Self::rows(label, page)
+    }
+    pub(super) async fn routed(
+        e: &Endpoint,
+        label: &str,
+    ) -> Result<Vec<(Agent, Vec<Question>)>, Problem> {
+        let mut ws = e.connect().await.map_err(|_| Problem::Unavailable)?;
+        let page = Self::read(label, &e.host, label, &mut ws).await?;
+        Self::rows(label, page)
+    }
+    fn rows(label: &str, page: Page) -> Result<Vec<(Agent, Vec<Question>)>, Problem> {
         let snap = &page.snapshot;
         let boot = format!("{}/{}", snap.daemon_id, snap.epoch);
         let agents = observe::project(snap, label, &boot)?;
@@ -268,7 +285,7 @@ impl Questions {
         let q = &choice.question;
         let e = self.0.get(&q.host).ok_or(Problem::Missing)?;
         let mut ws = e.connect().await.map_err(|_| Problem::Unavailable)?;
-        if !Self::read(&q.host, &e.host, &mut ws)
+        if !Self::read(&q.host, &e.host, &e.host, &mut ws)
             .await?
             .questions
             .contains(q)

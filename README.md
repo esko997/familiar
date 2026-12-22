@@ -6,8 +6,8 @@ talks to an OpenAI-compatible chat server. It supports Whisper, Kokoro, [picture
 [web search through SearXNG](#web-search). Start a thread from the CLI and continue it from an MCP client or
 another HTTPS client using the same identity.
 
-The optional [personal workspace](docs/awareness.md) can track SIDE2 work
-and carry short references across trusted devices. Try “What’s everybody
+The optional [personal workspace](docs/awareness.md) follows eligible agents
+across the SIDE2 fleet and carries short references across trusted devices. Try “What’s everybody
 working on?”, “Who needs me?” and “What was the question?” Review dated
 reports and private preferences with `familiar awareness`. The workspace
 is off until configured.
@@ -326,6 +326,7 @@ python3 tests/conversation.py target/release/familiar
 python3 tests/replies.py target/release/familiar
 python3 tests/continuity.py target/release/familiar
 python3 tests/awareness.py target/release/familiar
+python3 tests/awareness_fleet.py target/release/familiar
 ```
 
 For optional browser checks, install Playwright for Python and Chromium,
