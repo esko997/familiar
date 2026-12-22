@@ -789,6 +789,25 @@ next few turns. Only exchanges still shared at each request can be reused.
 Removing the link and restarting disables that lookup. Replies already
 saved to a client's own conversation remain there.
 
+### Recent chat between companions
+
+For a phone and a household speaker, set `"recent_with":"speaker"` on
+the phone identity and `"recent_with":"phone"` on the speaker identity,
+using their actual IDs. Both must have `chat`. Restart after editing the
+private registry. Each device reports `shared_recent` in its status.
+Removing either grant or identity and restarting turns off the link.
+
+Anyone who uses either companion can ask “What were we talking about?”
+or “Continue our last conversation.” A handoff prefers the newest eligible
+chat from another linked identity in the 12-exchange, 24-hour window.
+This pairing grants no history listing, project access, watch access or
+action approvals. The original owner link stays independent. Follow-ups
+from a handoff with a third identity, agent status, private actions and
+image requests are excluded from companion recall. Revocation stops
+future lookups, but cannot unsay a reply already delivered.
+
+For optional private phone access see the [tailnet listener](deploy/tailnet/README.md).
+
 ## Web search
 
 Ask “What are today's top news stories?” or “Search the web for the latest

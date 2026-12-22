@@ -32,6 +32,8 @@ pub struct Identity {
     #[serde(default)]
     pub link_owner: bool,
     #[serde(default)]
+    pub recent_with: Option<String>,
+    #[serde(default)]
     pub images_for: Vec<String>,
 }
 impl Identity {
@@ -64,6 +66,7 @@ impl Access {
                 .into(),
                 history_for: vec![],
                 link_owner: false,
+                recent_with: None,
                 images_for: vec![],
             },
         }];
@@ -86,6 +89,15 @@ impl Access {
                             || client.scopes.len() == 1)
                         && ((client.history_for.is_empty() && client.images_for.is_empty())
                             || client.can(Dashboard))
+                        && client.recent_with.as_deref().is_none_or(|peer| {
+                            client.can(Chat)
+                                && peer != client.id
+                                && peer != "owner"
+                                && (1..=48).contains(&peer.len())
+                                && peer
+                                    .bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+                        })
                         && (!client.link_owner
                             || (client.can(Memory)
                                 && client.can(Agents)
@@ -125,6 +137,16 @@ impl Access {
             }
         }
         Ok(Self(entries))
+    }
+    // A chat-only pairing never changes group(), owner privileges or the scope
+    // used by the recent-list API. A missing or unilateral grant is inert.
+    pub fn companion(&self, client: &Identity) -> Option<&str> {
+        let peer = client.recent_with.as_deref()?;
+        self.0
+            .iter()
+            .map(|e| &e.identity)
+            .find(|other| peer == other.id && other.recent_with.as_deref() == Some(&client.id))
+            .map(|other| other.id.as_str())
     }
     pub fn partner(&self, client: &Identity) -> Option<&str> {
         if client.link_owner {
