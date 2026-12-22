@@ -57,6 +57,26 @@ impl Client {
             .json()
             .await?)
     }
+    pub async fn awareness(&self, operation: Option<crate::AwarenessCommand>) -> Result<Value> {
+        use crate::AwarenessCommand::*;
+        let root = format!("{}/v1/awareness", self.base);
+        let request = match operation {
+            None => self.http.get(root),
+            Some(Page { before }) => self.http.get(root).query(&[("before", before)]),
+            Some(Mode { thread, mode }) => {
+                ensure!(
+                    thread.len() == 64 && thread.bytes().all(|b| b.is_ascii_hexdigit()),
+                    "expected the thread ID from familiar awareness"
+                );
+                self.http
+                    .put(format!("{root}/threads/{thread}"))
+                    .json(&json!({"mode":mode}))
+            }
+            Some(Forget { id }) => self.http.delete(format!("{root}/updates/{id}")),
+            Some(Dismiss { id }) => self.http.post(format!("{root}/inbox/{id}/ack")),
+        };
+        Ok(self.send(request).await?.json().await?)
+    }
     pub async fn watch(&self, target: &str) -> Result<Value> {
         let req = self
             .http

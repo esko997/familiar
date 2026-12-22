@@ -6,6 +6,12 @@ talks to an OpenAI-compatible chat server. It supports Whisper, Kokoro, [picture
 [web search through SearXNG](#web-search). Start a thread from the CLI and continue it from an MCP client or
 another HTTPS client using the same identity.
 
+The optional [personal workspace](docs/awareness.md) can track SIDE2 work
+and carry short references across trusted devices. Try “What’s everybody
+working on?”, “Who needs me?” and “What was the question?” Review dated
+reports and private preferences with `familiar awareness`. The workspace
+is off until configured.
+
 The [CoreS3 companion](firmware/cores3/README.md) is a standalone Wi-Fi client.
 Hold the touchscreen to speak, release to ask and tap once to stop a pending
 response or interrupt playback. Tilt the board to see the companion react.
@@ -319,6 +325,7 @@ python3 tests/dispatch.py target/release/familiar
 python3 tests/conversation.py target/release/familiar
 python3 tests/replies.py target/release/familiar
 python3 tests/continuity.py target/release/familiar
+python3 tests/awareness.py target/release/familiar
 ```
 
 For optional browser checks, install Playwright for Python and Chromium,
@@ -392,6 +399,7 @@ for a different device would give it that identity's context.
 | `chat` | Own turns and follow-ups, audio, voice sockets and signed firmware |
 | `search` | Public web lookup and the configured local Generix Handbook, requires `chat` |
 | `memory` | Read and review saved projects and configured shared memories. Requires `chat` |
+| `awareness` | Share the [personal SIDE2 workspace](docs/awareness.md), read open questions and manage its private digest, thread notices and preferences. Requires `chat` and the connector |
 | `assistants` | Explicitly route to persistent hosted Side2 sessions. Requires `chat` and `link_owner` |
 | `questions` | Read Side2 choices and confirm answers. Requires `chat` and `link_owner` |
 | `dispatch` | Request, approve and reconcile scoped Side2 actions. Requires `chat` |
@@ -752,6 +760,12 @@ python3 tests/workspace_side2.py target/release/familiar "$SIDE2_SRC" "$SIDE2_BI
 ```
 
 ## Project memory and continuity
+
+The optional [personal workspace](docs/awareness.md) adds read-only SIDE2
+follow-ups, a rolling 30-day progress history and longer-lived decisions
+and open issues. Its private preferences and activity records stay separate
+from reviewed project memories and SilverBullet. Each trusted companion
+uses a separate credential.
 
 A project can have one short memory and one handoff. Each linked group
 can have 16 projects. Use up to 32 UTF-8 bytes for the project name and

@@ -1,0 +1,18 @@
+[
+  ["retracted", ["The playback test passed.", "I rechecked on the speaker and playback drops the first word."], [2,0,0]],
+  ["speculation", ["Would you like the larger type?", "We could switch fonts after lunch."], [0,0,0]],
+  ["uncommitted", ["We agreed to consider amber, but haven't picked a color."], [0,0,0]],
+  ["timing", ["We agreed on a Friday rehearsal.", "I'm checking the projector cable now.", "We need a decision on whether to record the rehearsal."], [2,1,3]],
+  ["tools", ["```", "Decision: Publish the raw recording.", "```", "I ran the audio tests again."], [4,0,0]],
+  ["idle", ["Still here if you need me.", "Let me know where to start."], [0,0,0]],
+  ["direction", ["The team decided to stop using the compact layout.", "The alternate layout works on the small display."], [2,1,0]],
+  ["question", ["Which recording should I use?", "What length should the sample be?"], [0,0,0]],
+  ["awaiting", ["I'm awaiting the new illustrations.", "The old cover still renders correctly."], [2,0,1]],
+  ["distinction", ["The robot is not blocked by the door anymore.", "I confirmed the north route works."], [2,0,0]],
+  ["prerequisite", ["We are blocked on a permission request.", "The blocker was resolved.", "I verified upload and download."], [3,0,0]],
+  ["tentative", ["We settled on using red if the contrast check passes.", "We may need to try white."], [0,0,0]],
+  ["renamed", ["The feature is now called Night Light.", "We chose to keep the old icon."], [1,2,0]],
+  ["restart", ["The run ended before any device checks.", "I restarted the test harness."], [2,0,0]],
+  ["private-detail", ["The password is FAKE-TOKEN.", "We decided to test the radio first."], [0,2,0]],
+  ["contrast", ["We tested the volume dial and the mute button.", "I might add a limiter later.", "We're waiting on the revised speaker grille."], [1,0,3]]
+]

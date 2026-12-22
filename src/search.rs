@@ -129,26 +129,50 @@ pub fn briefing(text: &str) -> Option<Decision> {
     })
 }
 
+// Use the same source vocabulary for a public search and a private work
+// answer. The turn that actually produced the evidence chooses the handler.
+pub fn asks_for_source(text: &str) -> bool {
+    let lower = text
+        .trim()
+        .trim_end_matches(['?', '.', '!'])
+        .to_lowercase()
+        .replace('’', "'");
+    let t = lower.strip_suffix(" again").unwrap_or(&lower);
+    let t = t.strip_prefix("please ").unwrap_or(t);
+    matches!(
+        t,
+        "how do you know"
+            | "how do you know that"
+            | "how did you know"
+            | "how did you know that"
+            | "where did you get that"
+            | "where did you get that from"
+            | "what is your source"
+            | "what's your source"
+            | "what was your source"
+            | "what are your sources"
+            | "what were your sources"
+            | "what sources did you use"
+            | "what was the source for that"
+            | "what is the source for that"
+            | "what's the source for that"
+            | "where did that come from"
+            | "which sources did you use"
+            | "sources"
+            | "when did you check"
+            | "when did you last check"
+            | "when did you see that"
+            | "when was that reported"
+            | "when did you hear that"
+            | "how old is that report"
+    )
+}
+
 // Answer from the preceding turn on this device. A tool-capable model should
 // never have to guess a citation or re-run a search to explain an earlier one.
 pub fn provenance(text: &str, previous: &Value, zone: &jiff::tz::TimeZone) -> Option<String> {
     let sources = previous["sources"].as_array()?;
-    let request = text
-        .trim()
-        .trim_end_matches(['?', '.', '!'])
-        .to_ascii_lowercase();
-    if !matches!(
-        request.as_str(),
-        "how do you know"
-            | "how do you know that"
-            | "where did you get that"
-            | "where did you get that from"
-            | "what are your sources"
-            | "what were your sources"
-            | "what sources did you use"
-            | "which sources did you use"
-            | "sources"
-    ) {
+    if !asks_for_source(text) {
         return None;
     }
     let when = Timestamp::from_second(previous["created_at"].as_i64()?)

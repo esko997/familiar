@@ -37,12 +37,16 @@ pub(super) struct Catalog {
     draft: Option<Value>,
     labels: Option<Value>,
     pub focused: bool,
+    pub style: String,
+    reference: bool,
 }
 
 impl Catalog {
     fn add(&mut self, name: &str, description: &str, fields: &[&str], required: &[&str]) {
         let properties: serde_json::Map<_,_> = fields.iter().map(|&key| {
             let shape = match key {
+                "view" if self.reference => json!({"type":"string","enum":["status","question","options","source","decisions","open","history","clarify"]}),
+                "view" => json!({"type":"string","enum":["overview","waiting","question","history","decisions","open","resume"]}),
                 "filter" => json!({"type":"string","enum":["summary","working","idle","blocked","attention","recent","projects","hosts"]}),
                 "option" => json!({"type":"integer","minimum":1,"maximum":9}),
                 "agent_type" => json!({"type":"string","enum":["codex","claude","agy"]}),
@@ -55,8 +59,34 @@ impl Catalog {
             "parameters":{"type":"object","additionalProperties":false,"properties":properties,"required":required}}}));
     }
 
+    // A spoken reference to a private turn has no corresponding text in
+    // normal chat. Classify the requested evidence only, with no capability
+    // to choose a new target, see private history, search or take action.
+    pub(super) async fn reference(app: &App, input: &str) -> Option<String> {
+        if !app.upstream.config.conversational {
+            return None;
+        }
+        let mut catalog = Self {
+            reference: true,
+            ..Self::default()
+        };
+        catalog.add("work_digest", "Select the type of previously discussed work evidence to read. Choose clarify when uncertain.", &["view"], &["view"]);
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(app.upstream.config.timeout.min(5)),
+            catalog.decide(app, &[], input),
+        )
+        .await
+        {
+            Ok(Ok(Decision::Tool(Call::WorkDigest { view, target: None }))) => Some(view),
+            _ => None,
+        }
+    }
+
     pub(super) fn for_request(app: &App, client: &Identity, text: &str) -> Self {
         let mut tools = Self::default();
+        if app.workspace(client).is_some() {
+            tools.add("work_digest","Read the user's personal SIDE2 work. Use overview for what people or agents are doing, waiting for who needs attention, question for the actual question, history for recent progress, decisions for choices, open for unresolved issues, resume for returning to a thread. Use only a label spoken this turn as target. Omit target for everyone or a follow-up. Never for external news, general knowledge or actions.", &["view","target"], &["view"]);
+        }
         if client.can(Scope::Search) && app.handbook.is_some() {
             tools.add("handbook_search", "Read the local Generix Handbook for LILAC OS utilities, commands or protocols. Use the exact command name (e.g. lilac-hostd) or a few keywords. Never include private context.", &["query"], &["query"]);
         }
@@ -119,6 +149,7 @@ impl Catalog {
         if client.can(Scope::Search)
             && app.upstream.search_url.is_some()
             && !crate::search::local_only(text)
+            && !super::super::awareness::private_topic(app, client, text)
             && !private_command(text)
         {
             tools.add("public_lookup","Look up current or uncertain public facts, including news and weather. Use only for a standalone public topic. Never for personal or local information, private work, or requests not to search. Familiar builds keywords separately.", &[], &[]);
@@ -288,8 +319,27 @@ impl Catalog {
                 "{system} Public web search is available for this request, regardless of earlier claims. Call public_lookup for current news, changing public facts and public factual questions you cannot confidently answer. Use it before guessing or saying you lack internet access. A follow-up about an earlier result can use the conversation. Keep private context out of searches."
             ));
         }
+        if self
+            .tools
+            .iter()
+            .any(|t| t["function"]["name"] == "work_digest")
+        {
+            let system = messages[0]["content"].as_str().unwrap_or_default();
+            messages[0]["content"] = json!(format!(
+                "{system} Private work, earlier questions and decisions are intentionally hidden from chat history. Use work_digest for agent work, questions, open issues and earlier agreements even if the history is empty. Include a project or agent mentioned by the user as the target. The service checks the evidence. Never infer private work from public sources or from the lack of a visible transcript."
+            ));
+        }
+        if !self.style.is_empty() {
+            let system = messages[0]["content"].as_str().unwrap_or_default();
+            messages[0]["content"] = json!(format!("{system}{}", self.style));
+        }
         if self.focused {
             messages.insert(1,json!({"role":"system","content":"This conversation has a recently referenced Side2 agent. Always use the current spoken name or location if provided. Only for an unnamed follow-up about its answer, use agent_reply without a target. For instructions to it, set draft_message name to it. For unrelated questions ignore this context."}));
+        }
+        if self.reference {
+            messages[0]["content"] = json!(
+                "The user is following up on private SIDE2 work. Select one read using work_digest. Use question for what someone asked, options for possible answers, source for when or how the information was obtained, status for current activity, decisions for what was agreed, open for unresolved issues, history for saved progress. Use clarify for other requests. No prose."
+            );
         }
         if self.draft.is_some() {
             messages[0]["content"] = json!(
@@ -302,7 +352,7 @@ impl Catalog {
         let mut body = json!({"model":upstream.config.model,"messages":messages,"temperature":0,"stream":false});
         if !self.tools.is_empty() {
             body["tools"] = json!(self.tools);
-            body["tool_choice"] = json!("auto");
+            body["tool_choice"] = json!(if self.reference { "required" } else { "auto" });
         }
         crate::upstream::configure_generation(&mut body);
         let url = format!(
@@ -359,6 +409,10 @@ pub(super) enum Decision {
     deny_unknown_fields
 )]
 pub(in crate::server) enum Call {
+    WorkDigest {
+        view: String,
+        target: Option<String>,
+    },
     PendingQuestions {
         #[serde(default)]
         next: bool,

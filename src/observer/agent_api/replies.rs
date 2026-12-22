@@ -49,6 +49,22 @@ impl Replies {
     }
 
     pub async fn read(&self, agent: &Agent) -> Result<String, Problem> {
+        let data = self.transcript(agent, false).await?;
+        extract(&data).map(str::to_owned).ok_or(Problem::Missing)
+    }
+
+    /// A bounded, direct read for a background progress report. Only complete
+    /// assistant text can leave this adapter. A new user turn is a hard boundary.
+    pub async fn report(&self, agent: &Agent) -> Result<Option<String>, Problem> {
+        let data = self.transcript(agent, true).await?;
+        report(&data, agent.state != "idle")
+    }
+
+    pub fn covers(&self, host: &str) -> bool {
+        self.0.contains_key(host)
+    }
+
+    async fn transcript(&self, agent: &Agent, progress: bool) -> Result<Value, Problem> {
         let host = &agent.identity.peer;
         let endpoint = self.0.get(host).ok_or(Problem::Unsupported)?;
         let host = &endpoint.host;
@@ -59,28 +75,30 @@ impl Replies {
             host,
             rpc(&mut socket, host, host, snapshot.clone(), false).await?,
         )?;
-        let sid = verify(&before, agent)?;
+        let sid = verify(&before, agent, progress)?;
         let data = rpc(
             &mut socket,
             host,
             host,
-            json!({"type":"transcript.subscribe","session_id":sid,"limit":4}),
+            json!({"type":"transcript.subscribe","session_id":sid,"limit":if progress {24} else {4}}),
             false,
         )
         .await?;
         if data["host"] != *host || data["session_id"] != sid {
             return Err(Problem::Conflict);
         }
-        let text = extract(&data).ok_or(Problem::Missing)?;
         let after = Snapshot::parse(host, rpc(&mut socket, host, host, snapshot, false).await?)?;
-        verify(&after, agent)?;
-        Ok(text.to_owned())
+        verify(&after, agent, progress)?;
+        Ok(data)
     }
 }
 
-fn verify<'a>(s: &'a Snapshot, a: &Agent) -> Result<&'a str, Problem> {
+fn verify<'a>(s: &'a Snapshot, a: &Agent, progress: bool) -> Result<&'a str, Problem> {
     let mut boot = a.identity.daemon_id.split('/');
-    if boot.next() != Some(&s.daemon_id) || boot.next() != Some(&s.epoch) || a.state != "idle" {
+    if boot.next() != Some(&s.daemon_id)
+        || boot.next() != Some(&s.epoch)
+        || (!progress && a.state != "idle")
+    {
         return Err(Problem::Conflict);
     }
     let session = s
@@ -88,12 +106,11 @@ fn verify<'a>(s: &'a Snapshot, a: &Agent) -> Result<&'a str, Problem> {
         .iter()
         .find(|v| {
             v.alive
-                && !v.needs_input
-                && v.state == "idle"
+                && (if v.needs_input { "blocked" } else { &v.state }) == a.state
                 && v.harness == a.harness
                 && v.tab_id == a.tab_id
                 && (v.name == a.task || (v.name.is_empty() && a.tab == a.task))
-                && v.round_state.as_deref() != Some("active")
+                && (progress || v.round_state.as_deref() != Some("active"))
                 && format!(
                     "{}/{}/{}",
                     v.session_id,
@@ -105,6 +122,83 @@ fn verify<'a>(s: &'a Snapshot, a: &Agent) -> Result<&'a str, Problem> {
     Ok(&session.session_id)
 }
 
+// Suppress the whole visible turn before assembling or fingerprinting a
+// report. A request to keep something out of memory may precede the actual
+// detail by several sentences. Never send the requesting user's words on.
+fn withheld(entry: &Value) -> bool {
+    if !matches!(entry["role"].as_str(), Some("user" | "assistant")) {
+        return false;
+    }
+    let Some(raw) = entry["markdown"].as_str() else {
+        return false;
+    };
+    let words = raw
+        .to_lowercase()
+        .replace('’', "'")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    [
+        "off the record",
+        "off-the-record",
+        "keep this private",
+        "do not store",
+        "don't store",
+        "do not remember",
+        "don't remember",
+        "do not save",
+        "don't save",
+        "do not log",
+        "don't log",
+        "do not retain",
+        "don't retain",
+        "leave this out of memory",
+    ]
+    .iter()
+    .any(|s| words.contains(s))
+}
+
+fn report(data: &Value, active: bool) -> Result<Option<String>, Problem> {
+    let entries = data["entries"]
+        .as_array()
+        .filter(|v| v.len() <= 24)
+        .ok_or(Problem::Invalid)?;
+    if data["resync_required"] == true {
+        return Err(Problem::Conflict);
+    }
+    let start = entries.iter().rposition(|v| v["role"] == "user");
+    // Without a visible boundary we cannot place a busy agent's old answer
+    // in the current round. Fall back to status until there is evidence.
+    if active && start.is_none() {
+        return Ok(None);
+    }
+    if entries[start.unwrap_or(0)..].iter().any(withheld) {
+        return Ok(None);
+    }
+    let mut batch = vec![];
+    let mut bytes = 0;
+    for e in entries[start.map_or(0, |n| n + 1)..].iter().rev() {
+        // A notification about an earlier task is not a current report.
+        if e["role"] == "system" && e["subtype"] == "interrupted" {
+            break;
+        }
+        if e["role"] != "assistant" {
+            continue;
+        }
+        let Some(s) = complete(e) else { break };
+        bytes += s.len() + 1;
+        if bytes > 32769 {
+            break;
+        }
+        batch.push(s);
+        if batch.len() == 4 || start.is_none() {
+            break;
+        }
+    }
+    batch.reverse();
+    Ok((!batch.is_empty()).then(|| batch.join("\n")))
+}
+
 pub(super) fn extract(data: &Value) -> Option<&str> {
     // Never walk back through a new prompt or a tool to find a stale answer.
     let e = data["entries"]
@@ -112,6 +206,10 @@ pub(super) fn extract(data: &Value) -> Option<&str> {
         .iter()
         .rev()
         .find(|e| !(e["role"] == "system" && e["subtype"] == "meta"))?;
+    complete(e)
+}
+
+fn complete(e: &Value) -> Option<&str> {
     if e["role"] != "assistant"
         || e["status"] != "complete"
         || e["truncated_line"] != false
@@ -131,6 +229,60 @@ pub(super) fn extract(data: &Value) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn no_retention_request_applies_to_the_whole_visible_turn() {
+        let answer = json!({"role":"assistant","status":"complete","truncated_line":false,
+            "markdown":"We decided to use a blue light."});
+        for (role, body) in [
+            ("user", "Please don’t save this. We need a new signal."),
+            ("assistant", "Off the record. This is a separate sentence."),
+            ("user", "DO NOT\nRETAIN this exchange."),
+        ] {
+            let marker =
+                json!({"role":role,"markdown":body,"status":"complete","truncated_line":false});
+            let data = json!({"entries":[marker,answer]});
+            assert!(report(&data, false).unwrap().is_none());
+            let later =
+                json!({"entries":[marker,answer,{"role":"user","markdown":"New task"},answer]});
+            assert_eq!(
+                report(&later, true).unwrap().as_deref(),
+                answer["markdown"].as_str()
+            );
+        }
+    }
+
+    #[test]
+    fn current_round_stops_at_user_boundary_and_drops_tool_fields() {
+        let text = |s: &str| json!({"role":"assistant","markdown":s,"status":"complete","truncated_line":false});
+        let old = text("old report");
+        let user = json!({"role":"user","markdown":"private request"});
+        let tool = json!({"role":"tool","tool_result":"never read"});
+        let current = text("new report");
+        let fixture = json!({"entries":[old,user,text("choice"),tool,current]});
+        assert_eq!(
+            report(&fixture, true).unwrap().as_deref(),
+            Some("choice\nnew report")
+        );
+        assert!(
+            report(&json!({"entries":[old,tool]}), true)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            report(&json!({"entries":[old,user]}), false)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            report(
+                &json!({"entries":[user,current,{"role":"assistant","status":"running"}]}),
+                true
+            )
+            .unwrap()
+            .is_none()
+        );
+    }
+
     #[test]
     fn only_final_text() {
         let entry = json!({"role":"assistant","status":"complete","truncated_line":false,"markdown":"exact **reply**"});

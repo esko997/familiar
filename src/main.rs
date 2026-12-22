@@ -81,6 +81,11 @@ enum Action {
     Sessions,
     /// Read recent exchanges shared by the linked pair.
     Recent,
+    /// Review the private work digest, preferences, thread settings and inbox.
+    Awareness {
+        #[command(subcommand)]
+        operation: Option<AwarenessCommand>,
+    },
     /// Watch a named working agent until its state changes.
     Watch { target: String },
     /// List your watches and pending notices.
@@ -122,6 +127,22 @@ enum Action {
     },
     /// Serve MCP over stdio using the same authenticated API.
     Mcp,
+}
+
+#[derive(Subcommand)]
+enum AwarenessCommand {
+    /// Get the next page of saved updates using the previous page's next cursor.
+    Page { before: String },
+    /// Choose quiet, catch_up or notify for one exact thread ID.
+    Mode {
+        thread: String,
+        #[arg(value_parser=["quiet","catch_up","notify"])]
+        mode: String,
+    },
+    /// Remove this saved item and identical reports in the same thread.
+    Forget { id: uuid::Uuid },
+    /// Dismiss one notice from the shared silent inbox.
+    Dismiss { id: uuid::Uuid },
 }
 
 #[derive(clap::Args)]
@@ -297,6 +318,7 @@ async fn main() -> Result<()> {
         History { id } => client.history(&id).await?,
         Watch { target } => client.watch(&target).await?,
         Watches => client.get("/v1/watches").await?,
+        Awareness { operation } => client.awareness(operation).await?,
         Ack { id } => client.remove_watch(&id, true).await?,
         Unwatch { id } => client.remove_watch(&id, false).await?,
         Recent => client.get("/v1/recent").await?,

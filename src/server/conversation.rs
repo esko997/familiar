@@ -14,6 +14,10 @@ use serde_json::Value;
 pub(super) use tools::Call;
 use tools::{Catalog, Decision, Launch};
 
+pub(super) async fn work_reference(app: &App, input: &str) -> Option<String> {
+    Catalog::reference(app, input).await
+}
+
 fn private_command(text: &str) -> bool {
     dispatch::parse(text).is_some()
         || workspace::parse(text).is_some()
@@ -114,6 +118,7 @@ pub(super) async fn respond(
         return update(app, client, input, call).await;
     }
     let mut catalog = Catalog::for_request(app, client, &input.text);
+    catalog.style = super::awareness::style(app, client).await?;
     catalog.focused = client.can(Scope::Agents)
         && input
             .conversation_id
@@ -126,7 +131,19 @@ pub(super) async fn respond(
     .await;
     let call = match answer {
         Ok(Ok(Decision::Answer(text))) => {
-            let private = private_command(&input.text);
+            if super::awareness::needs_evidence(app, client, &input.text) {
+                return result(
+                    app,
+                    client,
+                    input,
+                    super::awareness::UNVERIFIED.into(),
+                    false,
+                    true,
+                )
+                .await;
+            }
+            let private = private_command(&input.text)
+                || super::awareness::private_topic(app, client, &input.text);
             return result(app, client, input, text, false, private).await;
         }
         Ok(Ok(Decision::Tool(call))) => call,
@@ -259,6 +276,9 @@ async fn execute(
     call: Call,
 ) -> Result<Turn> {
     match call {
+        Call::WorkDigest { view, target } => {
+            super::awareness::read_only(app, client, input, &view, target).await
+        }
         Call::PendingQuestions { next } => {
             super::questions::handle(app, client, input, super::questions::Intent::Read(next)).await
         }

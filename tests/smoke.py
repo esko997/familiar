@@ -34,7 +34,7 @@ def cli(*args):
     return subprocess.check_output([BIN, *args], env=ENV, timeout=8)
 
 
-def request(path, data=None, *, code=200, token=True, method=None):
+def request(path, data=None, *, code=200, token=True, method=None, timeout=6):
     headers = {}
     if token:
         headers["Authorization"] = "Bearer " + (
@@ -51,7 +51,7 @@ def request(path, data=None, *, code=200, token=True, method=None):
     ca = ENV.get("FAMILIAR_CA_CERT")
     ctx = ssl.create_default_context(cafile=ca) if ca else None
     try:
-        response = urllib.request.urlopen(req, timeout=6, context=ctx)
+        response = urllib.request.urlopen(req, timeout=timeout, context=ctx)
     except urllib.error.HTTPError as err:
         response = err
     with response:

@@ -49,6 +49,7 @@ pub enum Kind {
     Chat,
     Image,
     Private,
+    Work(String, Vec<String>),
     Resume(String),
 }
 
@@ -133,7 +134,7 @@ pub async fn create(
 ) -> Result<Turn> {
     let image = matches!(kind, Kind::Image);
     // Save only placeholders and a retry fingerprint for private interactions.
-    let private = matches!(kind, Kind::Private | Kind::Resume(_));
+    let private = matches!(kind, Kind::Private | Kind::Resume(_) | Kind::Work(..));
     let key = ask.request_id.as_ref().map(|_| retry_key(&ask));
     let starts = ask.conversation_id.is_none();
     let thread = ask
@@ -168,6 +169,19 @@ pub async fn create(
             .bind(key.unwrap_or_default())
             .execute(&mut *tx)
             .await?;
+    }
+    if let Kind::Work(ref refs, ref seen) = kind {
+        sqlx::query("INSERT INTO work_focus(turn_id,refs) VALUES(?,?)")
+            .bind(&id)
+            .bind(refs)
+            .execute(&mut *tx)
+            .await?;
+        for notice in seen {
+            sqlx::query("DELETE FROM work_notices WHERE id=?")
+                .bind(notice)
+                .execute(&mut *tx)
+                .await?;
+        }
     }
     if let Kind::Resume(source) = kind {
         sqlx::query("INSERT INTO handoffs(turn_id,source) VALUES (?,?)")

@@ -132,61 +132,7 @@ impl Peer {
             boot.push('/');
             boot.push_str(nonce);
         }
-        let mut agents = vec![];
-        for session in s.sessions {
-            if session.harness.is_empty() && matches!(session.state.as_str(), "unknown" | "exited")
-            {
-                continue;
-            }
-            let Some(space) = s.spaces.iter().find(|v| v.space_id == session.space_id) else {
-                return Err(Problem::Invalid);
-            };
-            let Some(tab) = s.tabs.iter().find(|v| v.tab_id == session.tab_id) else {
-                return Err(Problem::Invalid);
-            };
-            let name = if session.name.is_empty() {
-                tab.title.clone()
-            } else {
-                session.name
-            };
-            if name.is_empty() || space.name.is_empty() || tab.title.is_empty() {
-                continue;
-            }
-            let state = if session.needs_input && session.alive {
-                "blocked".into()
-            } else {
-                session.state
-            };
-            agents.push(Agent {
-                identity: Identity {
-                    peer: self.host.clone(),
-                    daemon_id: boot.clone(),
-                    session_id: format!(
-                        "{}/{}/{}",
-                        session.session_id,
-                        session.session_ref,
-                        session.round_id.as_deref().unwrap_or("")
-                    ),
-                },
-                host: self.host.clone(),
-                project: space.name.clone(),
-                tab: tab.title.clone(),
-                tab_id: tab.tab_id.clone(),
-                task: name,
-                state,
-                harness: session.harness,
-                round_end: (session.alive
-                    && !session.needs_input
-                    && session.round_id.is_some()
-                    && session.round_state.as_deref() == Some("ended"))
-                .then(|| {
-                    session
-                        .outcome
-                        .filter(|_| session.round_source.as_deref() == Some("reported"))
-                        .unwrap_or_else(|| "ended".into())
-                }),
-            });
-        }
+        let agents = project(&s, &self.host, &boot)?;
         self.epoch = s.epoch;
         self.daemon = s.daemon_id;
         self.agents = agents;
@@ -275,6 +221,66 @@ impl Peer {
         .await?;
         self.install(Snapshot::parse(&self.host, value)?, drained)
     }
+}
+
+// Direct prompt checks and the coalesced observer must agree on identities,
+// including when a direct host has a different peer ID at the hub.
+pub(super) fn project(s: &Snapshot, label: &str, boot: &str) -> Result<Vec<Agent>, Problem> {
+    let mut agents = vec![];
+    for session in s.sessions.iter().cloned() {
+        if session.harness.is_empty() && matches!(session.state.as_str(), "unknown" | "exited") {
+            continue;
+        }
+        let Some(space) = s.spaces.iter().find(|v| v.space_id == session.space_id) else {
+            return Err(Problem::Invalid);
+        };
+        let Some(tab) = s.tabs.iter().find(|v| v.tab_id == session.tab_id) else {
+            return Err(Problem::Invalid);
+        };
+        let name = if session.name.is_empty() {
+            tab.title.clone()
+        } else {
+            session.name
+        };
+        if name.is_empty() || space.name.is_empty() || tab.title.is_empty() {
+            continue;
+        }
+        let state = if session.needs_input && session.alive {
+            "blocked".into()
+        } else {
+            session.state
+        };
+        agents.push(Agent {
+            identity: Identity {
+                peer: label.to_owned(),
+                daemon_id: boot.to_owned(),
+                session_id: format!(
+                    "{}/{}/{}",
+                    session.session_id,
+                    session.session_ref,
+                    session.round_id.as_deref().unwrap_or("")
+                ),
+            },
+            host: label.to_owned(),
+            project: space.name.clone(),
+            tab: tab.title.clone(),
+            tab_id: tab.tab_id.clone(),
+            task: name,
+            state,
+            harness: session.harness,
+            round_end: (session.alive
+                && !session.needs_input
+                && session.round_id.is_some()
+                && session.round_state.as_deref() == Some("ended"))
+            .then(|| {
+                session
+                    .outcome
+                    .filter(|_| session.round_source.as_deref() == Some("reported"))
+                    .unwrap_or_else(|| "ended".into())
+            }),
+        });
+    }
+    Ok(agents)
 }
 
 fn refresh_routes(

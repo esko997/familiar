@@ -9,6 +9,7 @@ use subtle::ConstantTimeEq;
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
     Chat,
+    Awareness,
     Search,
     History,
     Agents,
@@ -61,7 +62,7 @@ impl Access {
                 id: "owner".into(),
                 scopes: [
                     Chat, Search, History, Agents, Images, Notes, Dispatch, Workspace, Memory,
-                    Assistants, Questions,
+                    Assistants, Questions, Awareness,
                 ]
                 .into(),
                 history_for: vec![],
@@ -102,6 +103,7 @@ impl Access {
                             || (client.can(Memory)
                                 && client.can(Agents)
                                 && !entries.iter().any(|e| e.identity.link_owner)))
+                        && (!client.can(Awareness) || client.can(Chat))
                         && (!client.can(Memory) || client.can(Chat))
                         && (!client.can(Dispatch) || client.can(Chat))
                         && (!client.can(Questions) || (client.link_owner && client.can(Chat)))
@@ -161,6 +163,14 @@ impl Access {
             None
         }
     }
+    pub fn companions(&self) -> Vec<&str> {
+        self.0
+            .iter()
+            .filter(|e| e.identity.can(Scope::Awareness))
+            .map(|e| e.identity.id.as_str())
+            .collect()
+    }
+
     pub fn identify(&self, token: &str) -> Option<Identity> {
         let mut found = None;
         for entry in &self.0 {

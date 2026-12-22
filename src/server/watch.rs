@@ -63,10 +63,12 @@ pub(super) async fn spoken(app: &App, client: &Identity, input: Ask, target: &st
     if !target.is_empty() {
         return propose(app, client, input, target, false).await;
     }
-    let data = inbox(app)?
-        .list(client.group())
-        .await
-        .map_err(|_| Failure::Database)?;
+    let data = combined(app, client).await?;
+    let kind = if data["watches"][0]["thread"].is_string() {
+        store::Kind::Private
+    } else {
+        store::Kind::Chat
+    };
     store::create(
         &app.db,
         &client.id,
@@ -74,7 +76,7 @@ pub(super) async fn spoken(app: &App, client: &Identity, input: Ask, target: &st
         input,
         data["text"].as_str().ok_or(Failure::Database)?.into(),
         vec![],
-        store::Kind::Chat,
+        kind,
     )
     .await
 }
@@ -130,12 +132,27 @@ pub(super) async fn list(
     State(app): State<Shared>,
     Extension(client): Extension<Identity>,
 ) -> Result<Json<Value>> {
-    Ok(Json(
-        inbox(&app)?
-            .list(client.group())
-            .await
-            .map_err(|_| Failure::Database)?,
-    ))
+    Ok(Json(combined(&app, &client).await?))
+}
+
+async fn combined(app: &App, client: &Identity) -> Result<Value> {
+    let mut data = inbox(app)?
+        .list(client.group())
+        .await
+        .map_err(|_| Failure::Database)?;
+    let notices = super::awareness::notices(app, client, "notify").await?;
+    if !notices.is_empty() {
+        let count = data["pending"].as_u64().unwrap_or_default() as usize;
+        data["pending"] = json!(count + notices.len());
+        if count == 0 {
+            data["text"] = notices[0]["text"].clone();
+        }
+        data["watches"]
+            .as_array_mut()
+            .ok_or(Failure::Database)?
+            .splice(count..count, notices);
+    }
+    Ok(data)
 }
 pub(super) async fn next(state: State<Shared>, client: Extension<Identity>) -> Result<Json<Value>> {
     let Json(data) = list(state, client).await?;
@@ -152,10 +169,11 @@ pub(super) async fn ack(
     Path(id): Path<String>,
     Json(_): Json<Decision>,
 ) -> Result<Json<Value>> {
-    if !inbox(&app)?
-        .ack(client.group(), &id)
-        .await
-        .map_err(|_| Failure::Database)?
+    if !super::awareness::acknowledge(&app, &client, &id, "notify").await?
+        && !inbox(&app)?
+            .ack(client.group(), &id)
+            .await
+            .map_err(|_| Failure::Database)?
     {
         return Err(Failure::NoWatch);
     }
