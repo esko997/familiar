@@ -195,6 +195,7 @@ async fn reply(
         revise_id: cmd.revise_id,
     };
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (meta_tx, mut meta_rx) = tokio::sync::oneshot::channel::<String>();
     let mut playback = Playback {
         event,
         app,
@@ -208,7 +209,9 @@ async fn reply(
     };
     let streaming_playback = async {
         // Stream every finished sentence directly to TTS as the model writes it.
-        // If tools or thinking take >1.1 s before sentence 1 arrives, play a brief cue.
+        // Send the full answer metadata A{...} between L segments as soon as
+        // turn() completes so the client shows the text bubble immediately while
+        // remaining sentences keep streaming aloud.
         let cue = async {
             tokio::time::sleep(ACK_DELAY).await;
             app.acks.clip(app, &cmd.voice).await
@@ -225,48 +228,76 @@ async fn reply(
         };
         let mut played = Vec::new();
         let mut degraded = false;
-        let Some(mut next_line) = first else {
-            return Ok::<_, Failure>((played, degraded));
-        };
-        loop {
-            if !playback.line(&next_line).await? {
-                degraded = true;
-                break;
-            }
-            played.push(next_line);
-            match rx.recv().await {
-                Some(line) => next_line = line,
-                None => break,
+        let mut sent_meta = false;
+        if let Some(mut next_line) = first {
+            loop {
+                if !sent_meta
+                    && let Ok(meta_frame) = meta_rx.try_recv()
+                {
+                    send(playback.out, Message::Text(meta_frame.into())).await?;
+                    sent_meta = true;
+                }
+                if !playback.line(&next_line).await? {
+                    degraded = true;
+                    break;
+                }
+                played.push(next_line);
+                if !sent_meta
+                    && let Ok(meta_frame) = meta_rx.try_recv()
+                {
+                    send(playback.out, Message::Text(meta_frame.into())).await?;
+                    sent_meta = true;
+                }
+                match rx.recv().await {
+                    Some(line) => next_line = line,
+                    None => break,
+                }
             }
         }
-        Ok((played, degraded))
+        if !sent_meta
+            && let Ok(meta_frame) = meta_rx.await
+        {
+            send(playback.out, Message::Text(meta_frame.into())).await?;
+            sent_meta = true;
+        }
+        Ok::<_, Failure>((played, degraded, sent_meta))
+    };
+    let producer = async {
+        let answer = turn(app, client, ask, Some(tx)).await?;
+        let long = cmd.streaming;
+        let text = if answer.verbatim && !long && answer.text.len() > 900 {
+            "This reply needs a streaming device. Please update Familiar or ask for a summary."
+                .into()
+        } else if answer.verbatim {
+            let cap = if long { answer.text.len() } else { 900 };
+            answer.text[..answer.text.floor_char_boundary(cap)].to_owned()
+        } else {
+            spoken::clean(&answer.text)
+        };
+        let mut meta = json!({"text":text,"conversation_id":answer.conversation_id});
+        if let Some(name) = super::assistants::active(app, client, &answer.conversation_id).await? {
+            meta["assistant"] = json!(name);
+        }
+        if let Some(id) = &answer.action_id {
+            meta["action_id"] = json!(id);
+            meta["editable"] = json!(answer.editable);
+            meta["action_preview"] = json!(answer.action_preview);
+        }
+        if let Some(id) = &answer.image_id {
+            meta["image_id"] = json!(id);
+        }
+        let _ = meta_tx.send(format!("A{meta}"));
+        Ok::<_, Failure>((answer, text))
     };
     // Sentences stream aloud while the model is still generating the rest of the reply.
     // Only turn() commits history, and only after successful model completion.
-    let (answer, (played, stream_degraded)) =
-        tokio::try_join!(turn(app, client, ask, Some(tx)), streaming_playback)?;
+    let ((answer, text), (played, stream_degraded, sent_meta)) =
+        tokio::try_join!(producer, streaming_playback)?;
     let long = cmd.streaming;
-    let text = if answer.verbatim && !long && answer.text.len() > 900 {
-        "This reply needs a streaming device. Please update Familiar or ask for a summary.".into()
-    } else if answer.verbatim {
-        let cap = if long { answer.text.len() } else { 900 };
-        answer.text[..answer.text.floor_char_boundary(cap)].to_owned()
-    } else {
-        spoken::clean(&answer.text)
-    };
-    let mut meta = json!({"text":text,"conversation_id":answer.conversation_id});
-    if let Some(name) = super::assistants::active(app, client, &answer.conversation_id).await? {
-        meta["assistant"] = json!(name);
+    if !sent_meta {
+        let meta = json!({"text":text,"conversation_id":answer.conversation_id});
+        send(playback.out, Message::Text(format!("A{meta}").into())).await?;
     }
-    if let Some(id) = &answer.action_id {
-        meta["action_id"] = json!(id);
-        meta["editable"] = json!(answer.editable);
-        meta["action_preview"] = json!(answer.action_preview);
-    }
-    if let Some(id) = &answer.image_id {
-        meta["image_id"] = json!(id);
-    }
-    send(playback.out, Message::Text(format!("A{meta}").into())).await?;
     if stream_degraded {
         playback.event.degraded = true;
     }
@@ -297,7 +328,9 @@ async fn reply(
         }
         rest = rest[cut..].trim_start();
     }
-    send(playback.out, Message::Text("D".into())).await
+    send(playback.out, Message::Text("D".into())).await?;
+    let _ = send(playback.out, Message::Close(None)).await;
+    Ok(())
 }
 
 #[cfg(test)]

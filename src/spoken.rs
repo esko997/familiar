@@ -114,7 +114,7 @@ struct Decoder {
     total: usize,
     model: Option<String>,
     content: String,
-    emitted_clean: usize,
+    emitted_raw: usize,
     streamed_any: bool,
     tools: BTreeMap<usize, ToolAcc>,
     finish_reason: Option<String>,
@@ -127,39 +127,25 @@ impl Decoder {
         if !self.tools.is_empty() {
             return;
         }
-        let cleaned = clean(&self.content);
-        if self.emitted_clean >= cleaned.len() {
-            return;
-        }
-        let mut rest = &cleaned[self.emitted_clean..];
-        while !rest.is_empty() {
-            if let Some(cut) = boundary(rest) {
-                let piece = rest[..cut].trim();
-                if !piece.is_empty() && tx.send(piece.to_owned()).is_ok() {
-                    self.streamed_any = true;
-                }
-                let next_start = rest[cut..].len() - rest[cut..].trim_start().len();
-                self.emitted_clean += cut + next_start;
-                rest = &cleaned[self.emitted_clean..];
+        while self.emitted_raw < self.content.len() {
+            let rest = &self.content[self.emitted_raw..];
+            let cut = if let Some(c) = boundary(rest) {
+                Some(c)
             } else if rest.len() >= 220 {
-                let cut = segment(rest);
-                let piece = rest[..cut].trim();
-                if !piece.is_empty() && tx.send(piece.to_owned()).is_ok() {
-                    self.streamed_any = true;
-                }
-                let next_start = rest[cut..].len() - rest[cut..].trim_start().len();
-                self.emitted_clean += cut + next_start;
-                rest = &cleaned[self.emitted_clean..];
+                Some(segment(rest))
             } else if final_flush {
-                let piece = rest.trim();
-                if !piece.is_empty() && tx.send(piece.to_owned()).is_ok() {
-                    self.streamed_any = true;
-                }
-                self.emitted_clean = cleaned.len();
-                break;
+                Some(rest.len())
             } else {
-                break;
+                None
+            };
+            let Some(cut) = cut else { break };
+            let piece = clean(&rest[..cut]);
+            if !piece.is_empty() && tx.send(piece).is_ok() {
+                self.streamed_any = true;
             }
+            let tail = &rest[cut..];
+            let ws = tail.len() - tail.trim_start().len();
+            self.emitted_raw += cut + ws;
         }
     }
 
@@ -442,6 +428,39 @@ mod tests {
         assert!(cleaned.len() > 600);
         assert!(!cleaned.contains('*') && !cleaned.contains('`') && !cleaned.contains('#'));
         assert!(cleaned.starts_with("Summary First point with code."));
+    }
+
+    #[test]
+    fn streaming_markdown_and_utf8_never_misaligns_or_drops_text() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut d = Decoder::default();
+        let deltas = [
+            "Here’s what I found:\n\n",
+            "- **AYN Thor** — your primary daily driver with Cocoon and RetroArch. ",
+            "\n- **Pocket DMG** — mirrored setup with roaming saves across both devices. ",
+            "\n- **Miyoo** — stowed away until you pull it back out for travel.",
+        ];
+        for piece in deltas {
+            let ev = json!({"choices":[{"delta":{"content":piece}}]});
+            d.push(format!("data: {ev}\n\n").as_bytes(), Some(&tx), true)
+                .unwrap();
+        }
+        d.push(
+            b"data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+            Some(&tx),
+            true,
+        )
+        .unwrap();
+        let _ = d.finish_completion(Some(&tx)).unwrap();
+        drop(tx);
+        let mut parts = Vec::new();
+        while let Ok(s) = rx.try_recv() {
+            parts.push(s);
+        }
+        let joined = parts.join(" ");
+        assert!(joined.contains("AYN Thor — your primary"));
+        assert!(joined.contains("Pocket DMG — mirrored"));
+        assert!(joined.contains("Miyoo — stowed away until you pull it back out for travel."));
     }
 
     #[test]
