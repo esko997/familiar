@@ -1032,6 +1032,137 @@ def adaptive_thinking():
     print("PASS adaptive thinking gates, token reserves, tight-deadline fallback and privacy")
 
 
+def phase_b3_large_fleet():
+    script = Script()
+    with fixture(script) as f:
+        side = f.side
+        # Add extra agents with decisions & duplicate name "Review" on both hosts.
+        extras = [
+            ("11", "stage", "Review", "I am auditing the stage API.\nDecision [api]: Keep JSON v2."),
+            ("12", "studio", "Review", "I am auditing the studio worker.\nDecision [worker]: Cap retries at three."),
+            ("13", "stage", "Drift", "I am tuning nightly backups.\nDecision [backup]: Encrypt snapshots with age."),
+            ("14", "studio", "Spoke", "I am checking audio latency.\nDecision [audio]: Keep buffer at 20ms.\nOpen [mic]: Still debugging static."),
+        ]
+        for sid, host, name, text in extras:
+            side.peers[host].append(dict(session(sid, name, ready=False), round_id=sid))
+            side.reports[sid] = [entry(text)]
+        side.cursor += 1
+        wait_for(
+            lambda: sum(
+                1 for u in request(AWARE)["updates"] if u["kind"] == "decision"
+            )
+            >= 5,
+            seconds=22,
+        )
+
+        # 1. Multi-subject hint + saved_decisions/saved_open counts on list_agents.
+        def check_multi_hint_and_list(body):
+            sys_msg = body["messages"][0]["content"]
+            assert '"maps"' in sys_msg and '"trails"' in sys_msg, sys_msg
+            return batch(call("list_agents", scope="all"))
+
+        def verify_counts_and_finish(body):
+            items = by_name(results(body)[0][1])
+            assert items["Maps"]["saved_decisions"] >= 1, items["Maps"]
+            assert items["Maps"]["saved_open"] >= 1, items["Maps"]
+            assert "saved_decisions" not in items["Sound"], items["Sound"]
+            return finish(
+                "Trails is checking cyclist routes.",
+                items["Trails"]["id"],
+            )
+
+        script.plan(check_multi_hint_and_list, verify_counts_and_finish)
+        assert "Trails" in f.ask("Compare Maps and Trails for me.")
+
+        # 2. Keyword query in search_work_history searches fleet-wide even after single-agent focus
+        #    and returns >3 decisions across the fleet; traces keep zero query PII.
+        def query_history(body):
+            return batch(
+                call("search_work_history", query="snapshots"),
+                call("search_work_history", target="fleet", kind="decision"),
+            )
+
+        def check_query_results(body):
+            (_, snap_res), (_, dec_res) = results(body)
+            assert snap_res["state"] == "ok" and snap_res["coverage"]["query_filtered"] is True, snap_res
+            assert any("Encrypt snapshots" in item["text"] for item in snap_res["items"]), snap_res
+            assert dec_res["state"] == "ok" and len(dec_res["items"]) >= 4, dec_res
+            assert dec_res["total"] >= len(dec_res["items"])
+            return finish(
+                "Drift chose age encryption for snapshots.",
+                snap_res["items"][0]["id"],
+            )
+
+        script.plan(query_history, check_query_results)
+        assert "Drift" in f.ask("Did anyone decide anything about snapshots?")
+        trace = f.trace()
+        assert any(s.get("purpose") == "topic_search" for s in trace["steps"]), trace
+        assert "snapshots" not in json.dumps(trace)
+
+        # 3. other_recent_subjects is attached on focused Decision/Open history lookups too.
+        def focused_open_lookup(body):
+            return batch(call("search_work_history", target="focus", kind="open"))
+
+        def verify_related_on_open(body):
+            res = results(body)[0][1]
+            assert "other_recent_subjects" in res, res
+            assert any(t["name"] == "Trails" for t in res["other_recent_subjects"]["targets"]), res
+            return finish("No open issues saved for Drift.")
+
+        script.plan(focused_open_lookup, verify_related_on_open)
+        f.ask("Any open issues there?")
+
+        # 4. Actionable ambiguity on read_agent_activity returns candidate IDs for immediate follow-up.
+        def read_ambiguous(body):
+            return batch(call("read_agent_activity", target="Review"))
+
+        def disambiguate_and_read(body):
+            res = results(body)[0][1]
+            assert res["state"] == "ambiguous" and res["total"] == 2, res
+            hosts = {item["host"]: item["id"] for item in res["items"]}
+            assert hosts.keys() == {"stage", "studio"}, res
+            return batch(call("read_agent_activity", target=hosts["studio"]))
+
+        def finish_studio_review(body):
+            res = results(body)[-1][1]
+            assert res["state"] == "ok" and len(res["items"]) == 1, res
+            item = res["items"][0]
+            assert "studio worker" in str(item.get("recent_agent_statements", "")), item
+            return finish("Review on studio is auditing the studio worker.", item["id"])
+
+        script.plan(read_ambiguous, disambiguate_and_read, finish_studio_review)
+        assert "studio worker" in f.ask("What is Review working on?")
+
+        # 5. Named partial_hosts and unreachable_hosts in coverage (zero host PII in traces).
+        side.failed.add("studio")
+        side.welcome["agent_hosts"].append(
+            {"host": "annex", "connected": False, "supported": True}
+        )
+        try:
+            def check_offline(body):
+                return batch(call("list_agents", scope="all"))
+
+            def verify_unreachable_host(body):
+                res = results(body)[0][1]
+                assert res["coverage"]["unverified_questions"] == 1, res["coverage"]
+                assert res["coverage"]["partial_hosts"] == ["studio"], res["coverage"]
+                assert res["coverage"]["unreachable"] == 1, res["coverage"]
+                assert res["coverage"]["unreachable_hosts"] == ["annex"], res["coverage"]
+                items = by_name(res)
+                return finish("Maps is working on stage.", items["Maps"]["id"])
+
+            script.plan(check_offline, verify_unreachable_host)
+            reply = f.ask("What is running on studio and annex right now?")
+            assert "studio" in reply and "annex" in reply, reply
+            trace_json = json.dumps(f.trace())
+            assert "studio" not in trace_json and "annex" not in trace_json
+        finally:
+            side.failed.discard("studio")
+            side.welcome["agent_hosts"].pop()
+
+    print("PASS Phase B3 keyword history, fleet caps, saved counts, multi-subject hints, ambiguity and offline hosts")
+
+
 if __name__ == "__main__":
     script = Script()
     with fixture(script) as f:
@@ -1050,3 +1181,4 @@ if __name__ == "__main__":
         assert not script.steps
     limits()
     adaptive_thinking()
+    phase_b3_large_fleet()

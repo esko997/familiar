@@ -94,11 +94,20 @@ impl Context {
     }
 
     fn subject(&self, app: &App, cfg: &Workspace, text: &str) -> Option<String> {
+        let matches = self.subjects(app, cfg, text);
+        if matches.len() == 1 {
+            matches.into_iter().next()
+        } else {
+            None
+        }
+    }
+
+    fn subjects(&self, app: &App, cfg: &Workspace, text: &str) -> Vec<String> {
         let spoken = format!(" {} ", intent::words(text));
-        let mut matches = HashSet::new();
+        let mut matches = std::collections::BTreeSet::new();
         let mut consider = |label: &str| {
             let key = intent::words(label);
-            if key.len() >= 2 && spoken.contains(&format!(" {key} ")) {
+            if key.len() >= 2 && mentions_named_label(&spoken, label) {
                 matches.insert(key);
             }
         };
@@ -115,11 +124,7 @@ impl Context {
                 }
             }
         }
-        if matches.len() == 1 {
-            matches.into_iter().next()
-        } else {
-            None
-        }
+        matches.into_iter().take(4).collect()
     }
 
     fn find(&self, target: &str) -> Option<Frame> {

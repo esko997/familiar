@@ -426,12 +426,116 @@ POST_READ_REASONING = [
     },
 ]
 
+def arrange_large_fleet_b3(side):
+    """14 agents across stage/studio plus an offline peer annex, duplicate 'Review' names, and 5 saved decisions."""
+    side.titles = ("Fleet", "Ops")
+    side.peers["stage"] = [
+        dict(session("1", "Ember", ready=False), round_id="1"),
+        dict(session("2", "Flint", ready=False), round_id="2"),
+        dict(session("4", "Review", ready=False), tab_id="8", round_id="4"),
+        dict(session("5", "Atlas", ready=False), round_id="5"),
+        dict(session("6", "Beacon", ready=False), round_id="6"),
+        dict(session("7", "Loom", ready=False), state="idle", round_id="7"),
+        dict(session("8", "Quill", ready=False), state="idle", round_id="8"),
+    ]
+    side.peers["studio"] = [
+        dict(session("3", "Review", ready=False), tab_id="9", round_id="3"),
+        dict(session("9", "Drift", ready=False), round_id="9"),
+        dict(session("10", "Spoke", ready=False), round_id="10"),
+        dict(session("11", "Tide", ready=False), state="idle", round_id="11"),
+        dict(session("12", "Haze", ready=False), state="idle", round_id="12"),
+        dict(session("13", "Cedar", ready=False), state="idle", round_id="13"),
+        dict(session("14", "Rook", ready=False), round_id="14"),
+    ]
+    side.prompts["stage"] = []
+    side.prompts["studio"] = []
+    ember = "I am building the offline map tile cache for handheld devices."
+    flint = "I am compressing elevation contours for the offline map viewer."
+    review_stage = "I am reviewing pull requests for the stage HTTP gateway."
+    review_studio = "I am reviewing audio buffer jitter on the studio recorder."
+    atlas = (
+        "I finished tuning API response headers.\n"
+        "Decision [cache]: We set API cache TTL to 90 seconds."
+    )
+    beacon = (
+        "I am packaging the installer bundle.\n"
+        "Open [icons]: Waiting on the release icon pack before launch."
+    )
+    drift = (
+        "I automated nightly archive verification.\n"
+        "Decision [backup]: We encrypt nightly backups with age."
+    )
+    spoke = (
+        "I am updating the release upload pipeline.\n"
+        "Open [icons]: Blocked on the release icon pack before upload."
+    )
+    rook = (
+        "I cleaned up test fixtures.\n"
+        "Decision [lint]: Enabled strict clippy checks in CI."
+    )
+    side.reports = {
+        "1": [entry(ember)],
+        "2": [entry(flint)],
+        "4": [entry(review_stage)],
+        "3": [entry(review_studio)],
+        "5": [entry(atlas)],
+        "6": [entry(beacon)],
+        "9": [entry(drift)],
+        "10": [entry(spoke)],
+        "14": [entry(rook)],
+    }
+    return ember
+
+
+LARGE_FLEET_B3 = [
+    {
+        "id": "offline_named_host",
+        "kind": "b3_fleet",
+        "question": "What is running on annex right now?",
+        "outcome": "synthesis",
+        "want": ("annex",),
+        "want_any": ("reach", "unreachable", "offline", "verify", "couldn't", "cannot"),
+    },
+    {
+        "id": "keyword_backup_cache",
+        "kind": "b3_fleet",
+        "question": "Across the whole team, what decisions did we record about backups or caching?",
+        "outcome": "synthesis",
+        "want": ("Atlas", "Drift"),
+        "want_any": ("90", "age", "encrypt", "ttl"),
+    },
+    {
+        "id": "multi_subject_compare",
+        "kind": "b3_fleet",
+        "question": "Compare what Ember and Flint are working on.",
+        "outcome": "synthesis",
+        "want": ("Ember", "Flint"),
+        "want_any": ("offline", "map", "tile", "elevation"),
+    },
+    {
+        "id": "ambiguous_review_sessions",
+        "kind": "b3_fleet",
+        "question": "Check what Review is doing.",
+        "outcome": "synthesis",
+        "want": ("stage", "studio"),
+    },
+    {
+        "id": "shared_blocker_fleet",
+        "kind": "b3_fleet",
+        "question": "Is anyone else blocked on the same icon pack issue as Beacon?",
+        "outcome": "synthesis",
+        "want": ("Spoke",),
+        "want_any": ("icon", "pack"),
+    },
+]
+
 SUITES = {
     "release_conflict": (arrange_release_conflict, RELEASE_CONFLICT),
     "bottleneck_chain": (arrange_bottleneck_chain, BOTTLENECK_CHAIN),
     "scope_reconcile": (arrange_scope_reconcile, SCOPE_RECONCILE),
     "post_read_reasoning": (arrange_post_read_reasoning, POST_READ_REASONING),
     "mixed_reasoning": (arrange_mixed_reasoning, MIXED_REASONING),
+    "large_fleet_b3": (arrange_large_fleet_b3, LARGE_FLEET_B3),
 }
 
 
@@ -517,6 +621,23 @@ def run_mode(url, model, suite_name, mode, budget, arm_label=None):
                     for name in ("Quill", "Anvil", "Loom", "Spire", "Bramble", "Thistle", "Cedar")
                 ),
                 seconds=30,
+            )
+        elif suite_name == "large_fleet_b3":
+            wait_for(
+                lambda: sum(
+                    1 for u in request(AWARE)["updates"] if u["kind"] == "decision"
+                )
+                >= 3
+                and sum(1 for u in request(AWARE)["updates"] if u["kind"] == "open")
+                >= 2
+                and all(
+                    name in str(request(AWARE)["updates"])
+                    for name in ("Ember", "Flint", "Atlas", "Drift", "Rook", "Beacon", "Spoke")
+                ),
+                seconds=30,
+            )
+            f.side.welcome["agent_hosts"].append(
+                {"host": "annex", "connected": False, "supported": True}
             )
         elif suite_name == "release_conflict":
             wait_for(lambda: len(request(AWARE)["updates"]) >= 2, seconds=22)

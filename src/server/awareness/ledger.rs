@@ -445,6 +445,189 @@ async fn query(
     Ok((out, None))
 }
 
+pub(super) struct SearchFilter<'a> {
+    pub key: Option<&'a str>,
+    pub kind: &'a str,
+    pub target: &'a str,
+    pub query: Option<&'a str>,
+    pub scoped: bool,
+}
+
+pub(super) struct HistoryPage {
+    pub rows: Vec<Value>,
+    pub total: usize,
+    pub truncated: bool,
+}
+
+fn query_tokens(raw: &str) -> Vec<String> {
+    let words = intent::words(raw);
+    let all: Vec<String> = words.split_whitespace().map(str::to_owned).collect();
+    if all.len() <= 1 {
+        return all;
+    }
+    let mut out = Vec::new();
+    for w in all.into_iter().take(8) {
+        if w.len() >= 2 && !out.contains(&w) {
+            out.push(w);
+        }
+    }
+    out
+}
+
+fn matches_query(tokens: &[String], fields: &[&str]) -> bool {
+    if tokens.is_empty() {
+        return true;
+    }
+    let haystack = fields
+        .iter()
+        .map(|s| s.to_lowercase())
+        .collect::<Vec<_>>()
+        .join(" ");
+    tokens.iter().all(|tok| haystack.contains(tok))
+}
+
+async fn search_layer(
+    db: &SqlitePool,
+    cfg: &Workspace,
+    filter: &SearchFilter<'_>,
+    kind: Option<&str>,
+    tokens: &[String],
+    limit: usize,
+) -> Result<HistoryPage> {
+    use futures_util::TryStreamExt;
+    let mut data = sqlx::query(
+        "SELECT u.id,u.rowid AS position,u.thread,t.peer,u.label,u.project,u.tab,u.kind,u.body,u.topic,u.seen,
+        (t.round=u.round AND t.report=u.report) AS latest
+        FROM work_updates u JOIN work_threads t ON t.thread=u.thread
+        WHERE (?1 IS NULL OR t.thread=?1) AND t.peer IN (SELECT value FROM json_each(?2))
+        AND (?3 IS NULL OR u.kind=?3)
+        AND (u.kind!='progress' OR u.seen>unixepoch()-2592000)
+        ORDER BY u.seen DESC,u.rowid DESC",
+    )
+    .bind(filter.key)
+    .bind(cfg.allowed())
+    .bind(kind)
+    .fetch(db);
+    let mut rows = Vec::new();
+    let mut total = 0usize;
+    let mut truncated = false;
+    while let Some(row) = data.try_next().await? {
+        let field = |k: &str| row.get::<&str, _>(k);
+        if !filter.target.is_empty()
+            && !intent::matches(
+                filter.target,
+                field("label"),
+                field("project"),
+                field("tab"),
+                field("peer"),
+            )
+        {
+            continue;
+        }
+        let topic: Option<&str> = row.get("topic");
+        if !matches_query(
+            tokens,
+            &[
+                field("body"),
+                topic.unwrap_or(""),
+                field("label"),
+                field("project"),
+                field("tab"),
+            ],
+        ) {
+            continue;
+        }
+        total += 1;
+        if rows.len() < limit {
+            rows.push(json!({
+                "id": field("id"),
+                "thread": field("thread"),
+                "host": field("peer"),
+                "name": field("label"),
+                "tab": field("tab"),
+                "project": field("project"),
+                "kind": field("kind"),
+                "text": field("body"),
+                "observed_at": row.get::<i64, _>("seen"),
+                "latest": row.get::<bool, _>("latest")
+            }));
+        } else {
+            truncated = true;
+            if total >= 64 {
+                break;
+            }
+        }
+    }
+    Ok(HistoryPage {
+        rows,
+        total,
+        truncated,
+    })
+}
+
+pub(super) async fn search_history(
+    db: &SqlitePool,
+    cfg: &Workspace,
+    filter: SearchFilter<'_>,
+) -> Result<HistoryPage> {
+    let tokens = filter.query.map(query_tokens).unwrap_or_default();
+    if filter.kind != "history" {
+        let limit = if filter.scoped {
+            if filter.kind == "progress" { 3 } else { 6 }
+        } else {
+            12
+        };
+        return search_layer(db, cfg, &filter, Some(filter.kind), &tokens, limit).await;
+    }
+    if !tokens.is_empty() {
+        let limit = if filter.scoped { 8 } else { 12 };
+        return search_layer(db, cfg, &filter, None, &tokens, limit).await;
+    }
+    let per_layer = if filter.scoped { 2 } else { 4 };
+    let mut rows = Vec::new();
+    let mut total = 0usize;
+    let mut truncated = false;
+    for kind in ["progress", "decision", "open"] {
+        let page = search_layer(db, cfg, &filter, Some(kind), &tokens, per_layer).await?;
+        rows.extend(page.rows);
+        total += page.total;
+        truncated |= page.truncated;
+    }
+    Ok(HistoryPage {
+        rows,
+        total,
+        truncated,
+    })
+}
+
+pub(super) async fn saved_counts(
+    db: &SqlitePool,
+    cfg: &Workspace,
+) -> Result<std::collections::HashMap<String, (usize, usize)>> {
+    let rows = sqlx::query_as::<_, (String, String, i64)>(
+        "SELECT u.thread, u.kind, COUNT(*) FROM work_updates u
+        JOIN work_threads t ON t.thread=u.thread
+        WHERE t.peer IN (SELECT value FROM json_each(?))
+        AND u.kind IN ('decision', 'open')
+        GROUP BY u.thread, u.kind",
+    )
+    .bind(cfg.allowed())
+    .fetch_all(db)
+    .await?;
+    let mut map: std::collections::HashMap<String, (usize, usize)> =
+        std::collections::HashMap::new();
+    for (thread_id, kind, count) in rows {
+        let entry = map.entry(thread_id).or_default();
+        let n = usize::try_from(count).unwrap_or(0);
+        if kind == "decision" {
+            entry.0 += n;
+        } else if kind == "open" {
+            entry.1 += n;
+        }
+    }
+    Ok(map)
+}
+
 pub(super) async fn recall(
     db: &SqlitePool,
     cfg: &Workspace,

@@ -85,9 +85,11 @@ the existing private database. Keep a copy of the registry before adding
 a version earlier than 0.11.0.
 
 The template ID is `familiar`. Each deployed instance needs a different ID.
-Revision 39 uses Familiar 0.26.0 with the opt-in model-directed SIDE2 tool
-harness and bounded adaptive thinking (`docs/tool-harness.md`). Revision 38
-used Familiar 0.25.0. [SIDE2 awareness](../docs/awareness.md)
+Revision 40 uses Familiar 0.27.0 with fleet-scale keyword history search,
+saved-history counts, multi-subject hints, named offline host coverage, and
+actionable activity ambiguity (`docs/tool-harness.md`). Revision 39 used
+Familiar 0.26.0 with the opt-in model-directed SIDE2 tool harness and bounded
+adaptive thinking. Revision 38 used Familiar 0.25.0. [SIDE2 awareness](../docs/awareness.md)
 is optional. Back up the device registry, the previous release digest and a
 consistent SQLite snapshot first. Verify the advertised chat model and
 the direct TLS trust chain before switching. The ordinary launch parameters,

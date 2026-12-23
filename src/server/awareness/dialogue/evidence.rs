@@ -67,11 +67,28 @@ impl Observation {
 
     fn coverage(&mut self, live: &Live) {
         self.gaps = live.partial.len() + live.missing.len();
-        self.data["coverage"] = json!({
+        let mut cov = json!({
             "checked_routes": live.checked,
-            "unreachable":live.missing.len(),
-            "unverified_questions":live.partial.len()
+            "unreachable": live.missing.len(),
+            "unverified_questions": live.partial.len()
         });
+        if !live.missing.is_empty() {
+            cov["unreachable_hosts"] = json!(
+                live.missing
+                    .iter()
+                    .map(|h| display(h))
+                    .collect::<Vec<_>>()
+            );
+        }
+        if !live.partial.is_empty() {
+            cov["partial_hosts"] = json!(
+                live.partial
+                    .iter()
+                    .map(|h| display(h))
+                    .collect::<Vec<_>>()
+            );
+        }
+        self.data["coverage"] = cov;
         self.data["checked_at"] = json!(now());
     }
 }
@@ -148,12 +165,28 @@ impl<'a> Session<'a> {
     }
 
     pub fn hint(&self, private: bool) -> String {
-        // The caller already supplied this label. Surface it as a candidate
+        // The caller already supplied these labels. Surface them as candidates
         // alongside prior pointers, never as a command or an inferred intent.
-        let mention = self.ctx.subject(self.app, self.cfg, self.text)
-            .filter(|s|display(s)==s)
-            .map(|s| format!(" The current message mentions the known label {}. Use that label when it names the subject.", json!(s)))
-            .unwrap_or_default();
+        let labels: Vec<String> = self
+            .ctx
+            .subjects(self.app, self.cfg, self.text)
+            .into_iter()
+            .filter(|s| display(s) == s)
+            .collect();
+        let mention = match labels.as_slice() {
+            [] => String::new(),
+            [only] => format!(
+                " The current message mentions the known label {}. Use that label when it names the subject.",
+                json!(only)
+            ),
+            many => format!(
+                " The current message mentions the known labels {}. Use those labels when targeting those subjects.",
+                many.iter()
+                    .map(|s| json!(s).to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        };
         let Some(last) = self.ctx.past.first() else {
             return format!("No recent work answer.{mention}");
         };
@@ -244,7 +277,10 @@ impl<'a> Session<'a> {
     // A history lookup defaults to its selected subject. An explicit fleet
     // query always works. Never silently widen a focused lookup in a later hop.
     pub fn bind(&self, call: &mut Read) {
-        let history = matches!(call, Read::SearchWorkHistory { .. });
+        let (history, has_query) = match call {
+            Read::SearchWorkHistory { query, .. } => (true, query.is_some()),
+            _ => (false, false),
+        };
         let target = match call {
             // An explicit all-agents request can broaden a focused history lookup.
             Read::ListAgents {
@@ -262,6 +298,9 @@ impl<'a> Session<'a> {
         };
         if let Some(value) = target {
             *target = Some(value.trim().to_owned());
+        } else if has_query {
+            // A topic keyword search with no explicit target searches the whole fleet.
+            return;
         } else if let Some(bound) = &self.default_target {
             *target = Some(bound.clone());
         } else if history
@@ -284,8 +323,15 @@ impl<'a> Session<'a> {
         if !self.cfg.active() {
             return Err(Failure::Forbidden);
         }
-        if let Read::SearchWorkHistory { target, kind } = call {
-            return self.history(target.as_deref(), *kind, serial).await;
+        if let Read::SearchWorkHistory {
+            target,
+            kind,
+            query,
+        } = call
+        {
+            return self
+                .history(target.as_deref(), *kind, query.as_deref(), serial)
+                .await;
         }
         // Parallel probes share one authorized snapshot. No background task
         // survives cancellation. New turns always check discovery again.
@@ -340,12 +386,40 @@ impl<'a> Session<'a> {
             rows.retain(|(_, r)| r.waiting() || r.a.state == "working");
         }
         let activity = matches!(call, Read::Activity { .. });
+        let now_text = when(self.app, now());
         if activity && rows.len() != 1 {
-            return Ok(Observation::empty(if rows.is_empty() {
-                "not_found"
-            } else {
-                "ambiguous"
-            }));
+            if rows.is_empty() {
+                let mut empty = Observation::empty("not_found");
+                empty.coverage(live);
+                return Ok(empty);
+            }
+            // Return bounded disambiguating candidates so the model can either
+            // batch-read exact IDs immediately or ask the user which session they meant.
+            let mut result = Observation::empty("ambiguous");
+            result.coverage(live);
+            result.data["total"] = json!(rows.len());
+            result.data["subject"] = json!(call.subject());
+            result.data["truncated"] = json!(rows.len() > 8);
+            for (index, row) in rows.iter().take(8).copied() {
+                let a = &row.a;
+                let data = json!({
+                    "name": display(&a.task),
+                    "host": display(&a.host),
+                    "project": display(&a.project),
+                    "tab": display(&a.tab),
+                    "state": a.state,
+                    "questions": row.verified.then(|| row.questions.iter().map(|q| q.parts().len()).sum::<usize>()),
+                    "evidence": "ambiguous match; call read_agent_activity with this exact id or clarify with the user"
+                });
+                let why = format!(
+                    "I found {} in {} on {} in SIDE2 on {now_text}.",
+                    display(&a.task),
+                    display(&a.tab),
+                    display(&a.host)
+                );
+                result.add(data, format!("a{}", index + 1), row.pin(), why);
+            }
+            return Ok(result);
         }
         let mut result = Observation::empty(if rows.is_empty() { "empty" } else { "ok" });
         result.coverage(live);
@@ -354,7 +428,7 @@ impl<'a> Session<'a> {
         result.data["truncated"] = json!(rows.len() > 16);
         if !activity {
             result.data["coverage"]["reports"] = json!(
-                "Only saved progress for this round. Use read_agent_activity for missing detail."
+                "Only saved current-round progress is inline. saved_decisions and saved_open count recorded history available via search_work_history. Use read_agent_activity for missing live detail."
             );
         }
         result.data["changed_since_list"] = json!(lost);
@@ -365,13 +439,23 @@ impl<'a> Session<'a> {
                 waiting_only,
             ));
         }
-        let now_text = when(self.app, now());
+        let counts = ledger::saved_counts(self.app.work_db(), self.cfg)
+            .await
+            .unwrap_or_default();
         for (index, row) in rows.iter().take(16).copied() {
             let a = &row.a;
             let mut data = json!({
                 "name": display(&a.task), "host":display(&a.host), "project":display(&a.project),
                 "state":a.state, "questions":row.verified.then(||row.questions.iter().map(|q|q.parts().len()).sum::<usize>())
             });
+            if let Some(&(decisions, open)) = counts.get(&thread(a)) {
+                if decisions > 0 {
+                    data["saved_decisions"] = json!(decisions);
+                }
+                if open > 0 {
+                    data["saved_open"] = json!(open);
+                }
+            }
             // A tab title is a location and may have no connection to the
             // task. Only disclose it to distinguish otherwise identical names.
             if live.rows.iter().any(|other| {
@@ -447,6 +531,7 @@ impl<'a> Session<'a> {
         &self,
         target: Option<&str>,
         kind: Kind,
+        query: Option<&str>,
         serial: usize,
     ) -> Result<Observation> {
         let Some(target) = self.target(target) else {
@@ -464,26 +549,38 @@ impl<'a> Session<'a> {
             Kind::Decision => "decision",
             Kind::Open => "open",
         };
-        let rows = ledger::recall(
+        let page = ledger::search_history(
             self.app.work_db(),
             self.cfg,
-            ledger::Filter {
+            ledger::SearchFilter {
                 key,
                 kind,
                 target: label,
+                query,
+                scoped,
             },
         )
         .await?;
         let mut out = Observation::empty("empty");
+        out.data["total"] = json!(page.total);
+        out.data["truncated"] = json!(page.truncated);
         out.data["coverage"] = json!({
             "source":"saved observations only",
             "scope":if scoped {"selected subject"} else {"fleet"},
             "kind":kind,
-            "limit": match kind {"history"=>"one per category","progress"=>"most recent",_=>"up to three"},
-            "complete":false,
+            "query_filtered": query.is_some(),
+            "limit": match (scoped, kind, query.is_some()) {
+                (true, "history", false) => "up to two per category",
+                (false, "history", false) => "up to four per category",
+                (true, "history", true) => "up to eight matches",
+                (true, "progress", _) => "up to three recent",
+                (true, _, _) => "up to six",
+                (false, _, _) => "up to twelve across fleet",
+            },
+            "complete": !page.truncated,
             "live_work":"For a topic across subjects, check list_agents with target fleet and read_agent_activity before concluding no one is working on it."
         });
-        for (i, r) in rows.iter().enumerate() {
+        for (i, r) in page.rows.iter().enumerate() {
             let field = |k: &str| r[k].as_str().unwrap_or("");
             if !digest::eligible(field("text")) {
                 continue;
@@ -534,11 +631,7 @@ impl<'a> Session<'a> {
     pub fn related(&self, call: &Read, result: &mut Observation) {
         if !matches!(
             call,
-            Read::Activity { .. }
-                | Read::SearchWorkHistory {
-                    kind: Kind::All | Kind::Progress,
-                    ..
-                }
+            Read::Activity { .. } | Read::SearchWorkHistory { .. }
         ) || !matches!(result.state, "ok" | "empty")
         {
             return;
@@ -559,7 +652,7 @@ impl<'a> Session<'a> {
                 if !self.references.contains_key(&handle) {
                     result.references.push((handle, pin.clone()));
                 }
-                if other.len() == 4 {
+                if other.len() == 6 {
                     break;
                 }
             }

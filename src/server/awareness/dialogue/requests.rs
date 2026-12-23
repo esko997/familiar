@@ -46,6 +46,7 @@ pub(in crate::server) enum Read {
         target: Option<String>,
         #[serde(default)]
         kind: Kind,
+        query: Option<String>,
     },
 }
 
@@ -105,6 +106,9 @@ impl Read {
             },
             Self::ListWaitingAgents { .. } => "needs_input",
             Self::Activity { .. } => "recent_report",
+            Self::SearchWorkHistory {
+                query: Some(_), ..
+            } => "topic_search",
             Self::SearchWorkHistory { kind, .. } => match kind {
                 Kind::All => "recorded_work",
                 Kind::Decision => "decisions",

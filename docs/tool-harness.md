@@ -24,10 +24,10 @@ The tools can be called in other orders. No phrase in this example selects a wor
 
 | Tool | Input and result |
 | --- | --- |
-| `list_agents` | Optional target. Scope `active` includes agents working or waiting. Use `all` for idle agents too, `previous` to revisit the spoken group and `more` to continue the list. Returns at most 16 items with a total, a truncation flag and coverage. |
+| `list_agents` | Optional target. Scope `active` includes agents working or waiting. Use `all` for idle agents too, `previous` to revisit the spoken group and `more` to continue the list. Returns at most 16 items with `total`, `truncated`, non-zero `saved_decisions`/`saved_open` counts, and coverage (including named `unreachable_hosts` and `partial_hosts`). |
 | `list_waiting_agents` | Optional target. Returns agents blocked or waiting for input. An unverified question count is unknown. |
-| `read_agent_activity` | One target. Up to three screened statements from complete assistant messages in a bounded SIDE2 window, or a reason the details are missing. |
-| `search_work_history` | Optional target and kind. Read dated progress, decisions or open issues. The default `all` samples one of each. A historical observation can outlive the activity. |
+| `read_agent_activity` | One target. Up to three screened statements from complete assistant messages in a bounded SIDE2 window, or a reason the details are missing. When multiple sessions match, returns `state: "ambiguous"` with up to 8 candidate IDs (`name`, `host`, `tab`, `state`) for immediate disambiguation. |
+| `search_work_history` | Optional target, kind, and keyword `query`. Read dated progress, decisions or open issues (`all` samples up to 2 per layer for one subject or 4 per layer fleet-wide; single-kind or `query` searches return up to 12 across the fleet with `total` and `truncated`). A `query` without an explicit target searches the fleet. A historical observation can outlive the activity. |
 | `read_question` | First round only. Familiar checks and reads an exact question or its options. A verified absence can lead to a history or activity lookup. Ambiguity, a changed prompt or a live question ends the turn. The tool cannot answer or approve anything. |
 | `work_source` | First round only. The server reads its stored source and observation time for a preceding answer. |
 | `answer_general` | First round only (or after an initial `request_thinking`). A spoken response for casual greetings, ordinary conversation or general knowledge. |
@@ -36,7 +36,7 @@ The tools can be called in other orders. No phrase in this example selects a wor
 
 Targets can be labels spoken in the current request, IDs returned within this turn, the single prior `focus`, a prior position such as `p2`, or `fleet`. History defaults to the current focus when there is one. A successful first read of one subject sets the default for subsequent reads. A model can widen the scope with target `fleet` or a full roster request. Follow-ups use the same 20-minute private reference store as the [personal workspace](awareness.md). The server remembers the category of a cited report and the order of subjects. It never uses the current sort order to reinterpret a previous ordinal.
 
-When the current focus gives an incomplete picture, the model may need to check an earlier subject. A focused activity or history read can include up to four earlier names with temporary references such as `r1`. A reference gives the model a candidate for another read. It needs verified evidence from that read before it can cite that agent.
+When the current focus gives an incomplete picture, the model may need to check an earlier subject. Focused activity and history reads can include up to six earlier names with temporary references such as `r1`..`r6`, and multi-agent questions surface up to four matched known labels in the initial context hint. A reference gives the model a candidate for another read. It needs verified evidence from that read before it can cite that agent.
 
 ## Trust and disclosure
 
