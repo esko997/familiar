@@ -636,6 +636,7 @@ async fn answer(
                 text: lines.join(" "),
                 frame: Some(f),
                 seen,
+                verbatim: false,
             });
         }
         _ => {}
