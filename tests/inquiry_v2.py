@@ -467,7 +467,7 @@ def run_all():
             assert body["max_tokens"] == 2048
             assert "answer_general" not in tools(body)
             assert "finish_work" not in tools(body)
-            assert {"fleet_overview", "inspect_agent", "search_work", "search_memory", "public_lookup"} <= tools(body)
+            assert {"fleet_overview", "inspect_agent", "search_work", "search_memory", "web_search"} <= tools(body)
             return speak("Good morning! Everything is quiet on my end—what are we tackling today?")
 
         script.plan(check_greeting)
@@ -485,8 +485,8 @@ def run_all():
             )
 
         def step_inspect(body):
-            # Public lookup & drafts are dropped once private read runs, but local tools + history STAY!
-            assert "public_lookup" not in tools(body)
+            # Public web search & drafts are dropped once private read runs, but local tools + history STAY!
+            assert "web_search" not in tools(body)
             assert {"fleet_overview", "inspect_agent", "search_work", "search_memory"} <= tools(body)
             assert any("Morning, Inkwell" in str(m.get("content", "")) for m in body["messages"])
             res = dict(tool_results(body))
@@ -654,8 +654,26 @@ def run_all():
         assert Stub.lines[before_lines:], "expected TTS synthesis"
         assert all("Secret scratchpad" not in line for line in Stub.lines[before_lines:])
 
+        # 10. First-class web_search tool works directly on stock prices and blocks private hostnames
+        def step_web_search(body):
+            assert "web_search" in tools(body)
+            return batch(
+                call("web_search", query="NVDA stock price", category="general"),
+                call("web_search", query="stage internal server", category="general"),
+            )
+
+        def step_web_answer(body):
+            res = [payload for _, payload in tool_results(body)]
+            assert any(r.get("state") == "blocked" for r in res), res
+            assert any(r.get("source") == "Live public web search" for r in res), res
+            return speak("NVIDIA is currently trading around 137 dollars based on live web results.")
+
+        script.plan(step_web_search, step_web_answer)
+        reply = f.ask("Hey, what's NVIDIA stock trading at right now?", fresh=True)
+        assert "137" in reply and f.trace()["outcome"] == "synthesis"
+
         assert not script.steps
-    print("PASS Inquiry Harness v2 (native speech, SSE, composable tools, working memory, soft recovery, adaptive thinking, spoken streaming)")
+    print("PASS Inquiry Harness v2 (native speech, SSE, composable tools, working memory, web_search, soft recovery, adaptive thinking, spoken streaming)")
 
 
 if __name__ == "__main__":

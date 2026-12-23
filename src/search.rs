@@ -280,6 +280,40 @@ pub fn endpoint(raw: &str) -> anyhow::Result<Url> {
     Ok(url)
 }
 
+pub async fn query_tool(
+    client: &Client,
+    url: &Url,
+    query: &str,
+    category: &str,
+    period: &str,
+    zone: &jiff::tz::TimeZone,
+) -> Result<Vec<Hit>> {
+    let action = if category.eq_ignore_ascii_case("news") {
+        Action::News
+    } else {
+        Action::Web
+    };
+    let period = match period.to_ascii_lowercase().as_str() {
+        "day" => Period::Day,
+        "week" => Period::Week,
+        "this_week" => Period::ThisWeek,
+        "month" => Period::Month,
+        "year" => Period::Year,
+        _ => Period::Any,
+    };
+    lookup(
+        client,
+        url,
+        Decision {
+            action,
+            query: query.trim().to_owned(),
+            period,
+        },
+        zone,
+    )
+    .await
+}
+
 pub async fn lookup(
     client: &Client,
     url: &Url,
@@ -431,7 +465,7 @@ fn select(
             },
             snippet: clean(row["content"].as_str().unwrap_or_default(), 400),
         });
-        if hits.len() == 6 {
+        if hits.len() == 8 {
             break;
         }
     }

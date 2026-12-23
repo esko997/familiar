@@ -2,7 +2,7 @@
   "apiVersion": "switchyard/v1alpha3",
   "kind": "Application",
   "id": "familiar",
-  "revision": 43,
+  "revision": 44,
   "role": "template",
   "name": "Familiar",
   "purpose": "Personal assistant with Inquiry Harness v2 (native streaming plain-text speech, composable local SIDE2/Handbook/SilverBullet tools, bounded working memory, soft budget wrap-up, adaptive thinking), fleet-wide SIDE2 awareness, weekly news and opt-in recent chat between companions, optional Side2 reply summaries and verbatim speech, reviewed voice corrections, confirmed Switchyard notes, queued drawings and a read-only web dashboard, scoped HTTPS conversations, optional SearXNG search, authenticated voice streaming, live captions, optional English GPU transcription and per-character Fast voices, a read-only CoreS3 update feed and stdio MCP clients. Supply the read-only release, a private initialized data directory including a TLS certificate and key and the expected binary SHA-256.",

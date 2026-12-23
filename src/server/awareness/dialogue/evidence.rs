@@ -261,7 +261,8 @@ impl<'a> Session<'a> {
             | Read::InspectAgent { .. }
             | Read::WorkSource {}
             | Read::SearchHandbook { .. }
-            | Read::SearchMemory { .. } => return,
+            | Read::SearchMemory { .. }
+            | Read::WebSearch { .. } => return,
             Read::SearchWork { target, .. } | Read::FleetOverview { target, .. } => target,
         };
         if let Some(value) = target {
@@ -333,6 +334,81 @@ impl<'a> Session<'a> {
                     "I checked your personal SilverBullet memory on {}.",
                     when(self.app, now())
                 ));
+                return Ok(out);
+            }
+            Read::WebSearch {
+                query,
+                category,
+                period,
+            } => {
+                let Some(url) = &self.app.upstream.search_url else {
+                    return Ok(Observation::empty("unavailable"));
+                };
+                let q_words = format!(" {} ", intent::words(query));
+                let leaks_host = self.cfg.members().iter().any(|h| {
+                    let hk = intent::words(h);
+                    hk.len() >= 3 && q_words.contains(&format!(" {hk} "))
+                });
+                if crate::search::local_only(query) || leaks_host {
+                    let mut out = Observation::empty("blocked");
+                    out.data = json!({
+                        "state": "blocked",
+                        "note": "Keep private hosts and personal data out of public web searches. Retry with a standalone public query."
+                    });
+                    return Ok(out);
+                }
+                let hits = match crate::search::query_tool(
+                    &self.app.upstream.client,
+                    url,
+                    query,
+                    category.as_deref().unwrap_or("general"),
+                    period.as_deref().unwrap_or("any"),
+                    &self.app.upstream.zone,
+                )
+                .await
+                {
+                    Ok(h) => h,
+                    Err(Failure::BadInput) => {
+                        let mut out = Observation::empty("blocked");
+                        out.data = json!({
+                            "state": "blocked",
+                            "note": "That search query was rejected. Use short, plain public keywords."
+                        });
+                        return Ok(out);
+                    }
+                    Err(_) => return Ok(Observation::empty("unavailable")),
+                };
+                let mut sites = Vec::new();
+                let mut items = Vec::new();
+                for hit in &hits {
+                    if !sites.contains(&hit.source.publisher) && sites.len() < 5 {
+                        sites.push(hit.source.publisher.clone());
+                    }
+                    items.push(json!({
+                        "title": hit.source.title,
+                        "publisher": hit.source.publisher,
+                        "published_at": hit.source.published_at,
+                        "snippet": hit.snippet
+                    }));
+                }
+                let mut out = Observation::empty(if items.is_empty() { "empty" } else { "ok" });
+                out.data = json!({
+                    "state": if items.is_empty() { "empty" } else { "ok" },
+                    "source": "Live public web search",
+                    "checked_at": when(self.app, now()),
+                    "hits": items
+                });
+                out.reports = items.len();
+                let src = if sites.is_empty() {
+                    format!("I ran a live public web search on {}.", when(self.app, now()))
+                } else {
+                    format!(
+                        "I ran a live public web search on {} (sources: {}).",
+                        when(self.app, now()),
+                        sites.join(", ")
+                    )
+                };
+                out.extra_why = Some(src);
                 return Ok(out);
             }
             Read::SearchWork {

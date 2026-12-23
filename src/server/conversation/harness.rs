@@ -188,6 +188,9 @@ async fn execute(
     let adaptive = thinking_mode == Thinking::Adaptive;
     let allow_handbook = app.handbook.is_some() && client.can(Scope::Search);
     let allow_memory = library::allowed(app, client);
+    let allow_web = client.can(Scope::Search)
+        && app.upstream.search_url.is_some()
+        && !crate::search::local_only(&input.text);
     let mut session = Session::open(app, cfg, input)
         .await
         .map_err(|_| Stop::Unavailable)?;
@@ -195,6 +198,7 @@ async fn execute(
     let mut messages = initial_messages(app, input, history, catalog, &session, adaptive).await;
 
     let mut private = false;
+    let mut used_tools = false;
     let mut thinking_used = false;
     let mut focused_now = false;
     let mut force_final = false;
@@ -234,6 +238,7 @@ async fn execute(
                     can_think,
                     allow_handbook,
                     allow_memory,
+                    allow_web,
                     private,
                 },
                 catalog,
@@ -276,7 +281,7 @@ async fn execute(
                     }
                     return Err(Stop::Ungrounded);
                 }
-                if private {
+                if used_tools {
                     let answer = session.finish_auto(text);
                     trace.finish(0);
                     return Ok((Outcome::Work(answer), Stop::Synthesis));
@@ -344,10 +349,14 @@ async fn execute(
                 continue;
             }
             Ok(Step::Reads(mut calls)) => {
-                // Once any local read runs, drop public web search and action drafts
-                // for the remainder of the turn (while keeping all local tools and
-                // real conversation history intact!).
-                private = true;
+                used_tools = true;
+                // Only local private reads (SIDE2/SilverBullet/Handbook) raise the
+                // private egress wall that removes web_search and action drafts.
+                // Pure public web_search calls stay public so parallel/follow-up
+                // web searches work cleanly in the same turn.
+                if calls.iter().any(|c| !matches!(c.call, Read::WebSearch { .. })) {
+                    private = true;
+                }
                 if !can_read || trace.reads >= protocol::READS {
                     force_final = true;
                     messages.push(json!({

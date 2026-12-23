@@ -64,6 +64,13 @@ pub(in crate::server) enum Read {
     SearchMemory {
         query: String,
     },
+    WebSearch {
+        query: String,
+        #[serde(default)]
+        category: Option<String>,
+        #[serde(default)]
+        period: Option<String>,
+    },
 }
 
 impl Read {
@@ -75,6 +82,7 @@ impl Read {
             Self::WorkSource {} => "work_source",
             Self::SearchHandbook { .. } => "search_handbook",
             Self::SearchMemory { .. } => "search_memory",
+            Self::WebSearch { .. } => "web_search",
         }
     }
 
@@ -84,7 +92,10 @@ impl Read {
                 target.as_deref()
             }
             Self::InspectAgent { target, .. } => Some(target),
-            Self::WorkSource {} | Self::SearchHandbook { .. } | Self::SearchMemory { .. } => None,
+            Self::WorkSource {}
+            | Self::SearchHandbook { .. }
+            | Self::SearchMemory { .. }
+            | Self::WebSearch { .. } => None,
         }
     }
 
@@ -96,6 +107,7 @@ impl Read {
             Self::WorkSource {} => "provenance",
             Self::SearchHandbook { .. } => "handbook",
             Self::SearchMemory { .. } => "memory",
+            Self::WebSearch { .. } => "web",
             _ => match self.target() {
                 None | Some("fleet") => "group",
                 Some("focus") => "focus",
@@ -147,6 +159,7 @@ impl Read {
             Self::WorkSource {} => "provenance",
             Self::SearchHandbook { .. } => "handbook_lookup",
             Self::SearchMemory { .. } => "memory_lookup",
+            Self::WebSearch { .. } => "web_search",
         }
     }
 }
