@@ -28,7 +28,7 @@ impl Handbook {
         Ok(Some(Self { server, edition }))
     }
 
-    async fn search(&self, query: &str) -> Result<String> {
+    async fn search_raw(&self, query: &str, limit: u32, max_chars: u32) -> Result<Value> {
         let mut child = Command::new(&self.server)
             .arg("--edition")
             .arg(&self.edition)
@@ -64,7 +64,7 @@ impl Handbook {
             &mut input,
             json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
             "params":{"name":"handbook_search",
-                      "arguments":{"query":query,"depth":"user","limit":1,"max_chars":320}}}),
+                      "arguments":{"query":query,"depth":"user","limit":limit,"max_chars":max_chars}}}),
         )
         .await?;
         drop(input);
@@ -77,6 +77,11 @@ impl Handbook {
         {
             return Err(Failure::Unavailable);
         }
+        Ok(result)
+    }
+
+    async fn search(&self, query: &str) -> Result<String> {
+        let result = self.search_raw(query, 1, 320).await?;
         answer(&result)
     }
 }
@@ -164,6 +169,73 @@ pub(super) fn parse(text: &str) -> Option<String> {
     .map(|q| q.trim().to_owned())
 }
 
+fn normalize_query(q: &str) -> String {
+    let spoken = q.to_ascii_lowercase();
+    if let Some(rest) = spoken.strip_prefix("lilac ") {
+        let rest = rest
+            .strip_prefix("control")
+            .or_else(|| rest.strip_prefix("c t l"))
+            .filter(|tail| tail.is_empty() || tail.starts_with(' '))
+            .map(|tail| format!("ctl{tail}"))
+            .unwrap_or_else(|| rest.to_owned());
+        format!(
+            "lilac-{}",
+            rest.replace("host d", "hostd").replace("log d", "logd")
+        )
+    } else {
+        spoken
+    }
+}
+
+/// Composable local Handbook read for the inquiry harness. Returns structured
+/// user-layer excerpts so the model can synthesize Handbook docs with SIDE2/memory.
+pub(super) async fn query_tool(app: &App, query: &str) -> Result<Value> {
+    let book = app.handbook.as_ref().ok_or(Failure::Unavailable)?;
+    let q = query.trim();
+    if q.is_empty() || q.chars().count() > 160 || q.chars().any(char::is_control) {
+        return Err(Failure::BadInput);
+    }
+    let lookup = normalize_query(q);
+    let result = timeout(Duration::from_secs(4), book.search_raw(&lookup, 3, 900))
+        .await
+        .map_err(|_| Failure::Timeout)??;
+    let data = &result["structuredContent"];
+    let hits = data["hits"].as_array().ok_or(Failure::Unavailable)?;
+    if data["depth"] != "user" {
+        return Err(Failure::Unavailable);
+    }
+    let mut items = Vec::new();
+    for hit in hits.iter().take(3) {
+        let Some(raw) = hit["excerpt"].as_str() else {
+            continue;
+        };
+        let excerpt = raw
+            .replace(['`', '*'], "")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if excerpt.is_empty() {
+            continue;
+        }
+        let mut entry = json!({
+            "excerpt": excerpt,
+            "verification": hit["verification"].as_str().unwrap_or("pending")
+        });
+        if let Some(title) = hit["title"].as_str().filter(|s| !s.is_empty()) {
+            entry["title"] = json!(title);
+        }
+        if let Some(page) = hit["id"].as_str().filter(|s| !s.is_empty()) {
+            entry["page"] = json!(page);
+        }
+        items.push(entry);
+    }
+    Ok(json!({
+        "state": if items.is_empty() { "empty" } else { "ok" },
+        "source": "Generix Handbook (local)",
+        "hits": items
+    }))
+}
+
 pub(super) async fn handle(
     app: &App,
     client: &Identity,
@@ -179,21 +251,7 @@ pub(super) async fn handle(
         return Err(Failure::BadInput);
     }
     // A speech recognizer frequently separates the prefix or spells out ctl.
-    let spoken = q.to_ascii_lowercase();
-    let lookup = if let Some(rest) = spoken.strip_prefix("lilac ") {
-        let rest = rest
-            .strip_prefix("control")
-            .or_else(|| rest.strip_prefix("c t l"))
-            .filter(|tail| tail.is_empty() || tail.starts_with(' '))
-            .map(|tail| format!("ctl{tail}"))
-            .unwrap_or_else(|| rest.to_owned());
-        format!(
-            "lilac-{}",
-            rest.replace("host d", "hostd").replace("log d", "logd")
-        )
-    } else {
-        spoken
-    };
+    let lookup = normalize_query(q);
     let reply = timeout(Duration::from_secs(3), book.search(&lookup))
         .await
         .map_err(|_| Failure::Timeout)??;

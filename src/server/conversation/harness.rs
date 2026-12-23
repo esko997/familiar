@@ -1,16 +1,28 @@
-//! Native, bounded tool use. The initial choice may hand one ordinary
-//! request back to Familiar. Once any private result exists there is no
-//! transition back to public search, ordinary chat, or an action handler.
+//! Native, composable inquiry harness.
+//! - Uses `tool_choice: "auto"` + SSE streaming so plain-text answers start
+//!   playing sentence-by-sentence while the model is still writing.
+//! - Retains real local working memory across turns instead of wiping history
+//!   on private reads, while keeping public web search and write drafts
+//!   strictly isolated from untrusted private tool output.
+//! - Steers budget limits, repeated reads, and truncation via soft in-loop
+//!   wrap-up instead of aborting the turn.
 mod protocol;
 mod provider;
 mod trace;
 use super::{App, Ask, Catalog, Decision, Identity, Value};
-use crate::server::awareness::{
-    Response, Thinking,
-    evidence::{Exact, Observation, Read, Session},
+use crate::{
+    server::{
+        Scope,
+        awareness::{
+            Response, Thinking,
+            evidence::{Observation, Read, Session},
+        },
+        library,
+    },
+    spoken::Opening,
 };
 use futures_util::future::join_all;
-use protocol::{Request, Stage, Step};
+use protocol::{Offer, Request, Step};
 use serde::Serialize;
 use serde_json::json;
 use std::{collections::HashSet, time::Duration};
@@ -18,16 +30,16 @@ use tokio::time::{Instant, timeout};
 use trace::Trace;
 pub(in crate::server) use trace::{Traces, traces};
 
-const MAX_RESULT: usize = 12 * 1024;
-const TOTAL_RESULTS: usize = 32 * 1024;
-const READ_LIMIT: Duration = Duration::from_secs(4);
-const THINKING_HEADROOM: Duration = Duration::from_secs(5);
+const MAX_RESULT: usize = 24 * 1024;
+const TOTAL_RESULTS: usize = 128 * 1024;
+const READ_LIMIT: Duration = Duration::from_secs(6);
+const THINKING_HEADROOM: Duration = Duration::from_secs(8);
+const WRAP_UP_HEADROOM: Duration = Duration::from_secs(10);
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum Stop {
     Direct,
-    Exact,
     Synthesis,
     Cancelled,
     Deadline,
@@ -41,12 +53,9 @@ enum Stop {
     Denied,
     MixedBatch,
     BatchLimit,
-    ReadLimit,
     RoundLimit,
     DuplicateId,
-    RepeatedRead,
     ContextLimit,
-    UnknownSource,
     Ungrounded,
     Unavailable,
 }
@@ -62,13 +71,23 @@ pub(super) async fn run(
     input: &Ask,
     history: &[Value],
     catalog: &Catalog,
+    opening: Option<Opening>,
 ) -> Outcome {
     let mut trace = Trace::begin(&app.traces);
-    let budget = Duration::from_secs(app.upstream.config.timeout.min(20));
+    let budget = Duration::from_secs(app.upstream.config.timeout.max(60).min(90));
     let deadline = Instant::now() + budget;
     let result = timeout(
         budget,
-        execute(app, client, input, history, catalog, deadline, &mut trace),
+        execute(
+            app,
+            client,
+            input,
+            history,
+            catalog,
+            deadline,
+            opening.as_ref(),
+            &mut trace,
+        ),
     )
     .await
     .unwrap_or(Err(Stop::Deadline));
@@ -80,48 +99,76 @@ pub(super) async fn run(
         Err(stop) => {
             trace.stop = stop;
             let text = match stop {
-                Stop::Deadline
-                | Stop::ReadLimit
-                | Stop::RoundLimit
-                | Stop::ContextLimit
-                | Stop::RepeatedRead
-                | Stop::Truncated => {
-                    "I couldn't finish checking that. Could you narrow it to one project or agent?"
-                }
                 Stop::Provider | Stop::ModelMismatch | Stop::Unavailable => {
-                    "I couldn't verify that right now. Please try again shortly."
+                    "I couldn't reach my model right now. Please try again in a moment."
                 }
-                _ => "I couldn't verify that answer. I haven't taken any action.",
+                Stop::Deadline => {
+                    "That took too long to finish. Try asking again or breaking it into a smaller question."
+                }
+                _ => "I ran into trouble finishing that answer. Please try asking again.",
             };
             Outcome::Work(Response::plain(text))
         }
     }
 }
 
-fn private_messages(
+async fn initial_messages(
+    app: &App,
     input: &Ask,
+    history: &[Value],
     catalog: &Catalog,
     session: &Session<'_>,
     adaptive: bool,
 ) -> Vec<Value> {
-    let extra = if adaptive {
-        format!(" {}", protocol::ADAPTIVE_PRIVATE)
+    let now = jiff::Timestamp::now().to_zoned_datetime(app.upstream.zone.clone());
+    let now_str = now.strftime("%A %F %H:%M %:z").to_string();
+    let mut system = format!("{} Local time {now_str}.", protocol::INSTRUCTIONS);
+    if adaptive {
+        system.push(' ');
+        system.push_str(protocol::ADAPTIVE_NOTE);
+    }
+    if !catalog.style.is_empty() {
+        system.push_str(&catalog.style);
+    }
+    let hint = session.hint();
+    if !hint.is_empty() {
+        system.push_str(" Recent context: ");
+        system.push_str(&hint);
+    }
+    let mut messages = vec![json!({"role": "system", "content": system})];
+
+    // Load real local working memory for this thread (includes both chat and
+    // private work exchanges). Fall back to non-private chat history when empty.
+    let working = if let Some(thread) = input.conversation_id.as_deref() {
+        app.working_memory.load(thread, 10)
     } else {
-        String::new()
+        vec![]
     };
-    let prompt = format!(
-        "{}{} {} Previous work context: {}",
-        protocol::PRIVATE,
-        extra,
-        catalog.style,
-        session.hint(true)
-    );
-    vec![
-        json!({"role":"system","content":prompt}),
-        json!({"role":"user","content":input.text}),
-    ]
+    if !working.is_empty() {
+        for (user, assistant) in working {
+            messages.push(json!({"role": "user", "content": user}));
+            messages.push(json!({"role": "assistant", "content": assistant}));
+        }
+    } else {
+        for row in history.iter().rev().take(6).rev() {
+            if row["private"] == true || row.get("image_id").is_some() {
+                continue;
+            }
+            let (Some(user), Some(reply)) = (
+                row["user"].as_str().filter(|s| s.len() <= 2048),
+                row["assistant"].as_str().filter(|s| s.len() <= 2048),
+            ) else {
+                continue;
+            };
+            messages.push(json!({"role": "user", "content": user}));
+            messages.push(json!({"role": "assistant", "content": reply}));
+        }
+    }
+    messages.push(json!({"role": "user", "content": input.text}));
+    messages
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute(
     app: &App,
     client: &Identity,
@@ -129,6 +176,7 @@ async fn execute(
     history: &[Value],
     catalog: &Catalog,
     deadline: Instant,
+    opening: Option<&Opening>,
     trace: &mut Trace<'_>,
 ) -> Result<(Outcome, Stop), Stop> {
     let cfg = app.workspace(client).ok_or(Stop::Expired)?;
@@ -138,110 +186,106 @@ async fn execute(
         .map(|h| h.thinking)
         .unwrap_or(Thinking::Off);
     let adaptive = thinking_mode == Thinking::Adaptive;
+    let allow_handbook = app.handbook.is_some() && client.can(Scope::Search);
+    let allow_memory = library::allowed(app, client);
     let mut session = Session::open(app, cfg, input)
         .await
         .map_err(|_| Stop::Unavailable)?;
     let provider = provider::Provider::new(app, client)?;
-    let extra = if adaptive {
-        format!(" {}", protocol::ADAPTIVE_INITIAL)
-    } else {
-        String::new()
-    };
-    let prompt = format!(
-        "{}{} Previous work context: {}",
-        protocol::INSTRUCTIONS,
-        extra,
-        session.hint(false)
-    );
-    let mut messages = catalog.initial(app, history, &input.text, Some(&prompt));
-    if session.active_work() {
-        // Ordinary chat history omits private turns. Insert one neutral
-        // chronological boundary before the current utterance so follow-ups
-        // like "How do you know?" bind to the preceding private work turn
-        // instead of an earlier greeting or chat message.
-        let insert_at = messages.len().saturating_sub(1);
-        messages.insert(
-            insert_at,
-            json!({"role":"user","content":"[Earlier private work request omitted]"}),
-        );
-        messages.insert(
-            insert_at + 1,
-            json!({"role":"assistant","content":"[Answered from private SIDE2 work records. If asked how you know or when it was verified, call work_source.]"}),
-        );
-    }
+    let mut messages = initial_messages(app, input, history, catalog, &session, adaptive).await;
+
     let mut private = false;
-    let mut correcting = false;
     let mut thinking_used = false;
     let mut focused_now = false;
     let mut force_final = false;
+    let mut soft_errors = 0usize;
     let mut ids = HashSet::new();
     let mut requested = HashSet::new();
+
     for round in 1..=protocol::ROUNDS {
         trace.rounds = round;
-        let can_read = !correcting
-            && !focused_now
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if !force_final && (round == protocol::ROUNDS || remaining < WRAP_UP_HEADROOM) {
+            force_final = true;
+            if private {
+                messages.push(json!({
+                    "role": "system",
+                    "content": "Wrap up now and give your best supported spoken answer using the evidence already gathered. Note any gaps plainly."
+                }));
+            }
+        }
+        let can_read = !focused_now
             && !force_final
             && round < protocol::ROUNDS
             && trace.reads < protocol::READS
             && trace.bytes < TOTAL_RESULTS;
         let can_think = adaptive
-            && !correcting
             && !thinking_used
             && !focused_now
             && !force_final
-            && round < protocol::ROUNDS;
-        let stage = if focused_now || force_final {
-            if private {
-                if focused_now {
-                    Stage::FocusedWork
-                } else {
-                    Stage::Final
-                }
-            } else {
-                Stage::FocusedGeneral
-            }
-        } else if !private {
-            Stage::Initial {
-                prior_question: session.prior_question(),
-                can_think,
-            }
-        } else if correcting || (!can_read && !can_think) {
-            Stage::Final
+            && round < protocol::ROUNDS
+            && remaining >= THINKING_HEADROOM;
+        let offered = if focused_now || force_final {
+            vec![]
         } else {
-            Stage::Reading {
-                can_read,
-                can_think,
-            }
+            protocol::tools(
+                Offer {
+                    can_read,
+                    can_think,
+                    allow_handbook,
+                    allow_memory,
+                    private,
+                },
+                catalog,
+            )
         };
-        let mut offered = protocol::tools(stage, &session.source_ids());
-        if matches!(stage, Stage::Initial { .. }) {
-            offered.extend_from_slice(&catalog.tools);
-        }
-        let single_call = !can_read
-            || matches!(
-                stage,
-                Stage::Final | Stage::FocusedGeneral | Stage::FocusedWork
-            );
+        let single_call = !can_read || offered.is_empty();
         let use_focused = match thinking_mode {
             Thinking::Off => false,
             Thinking::Adaptive => focused_now,
             Thinking::AlwaysHigh => true,
         };
+        let stream_tx = if !private
+            && !force_final
+            && crate::server::awareness::needs_evidence(app, client, &input.text)
+        {
+            None
+        } else {
+            opening
+        };
         let start = Instant::now();
         let result = provider
-            .complete(&messages, &offered, single_call, use_focused)
+            .complete(&messages, &offered, single_call, use_focused, stream_tx)
             .await?;
         trace.model(start.elapsed(), use_focused);
         focused_now = false;
-        let rejected = match protocol::step(&result, catalog, &offered, private, &mut ids) {
-            Err(Stop::InvalidFinish) => Stop::InvalidFinish,
-            Err(stop) => return Err(stop),
-            Ok(Step::Direct(decision)) => {
-                if matches!(decision, Decision::Answer(_))
+
+        match protocol::step(&result, catalog, &offered, private, &mut ids) {
+            Ok(Step::Speak(text)) => {
+                if !private
+                    && !force_final
                     && crate::server::awareness::needs_evidence(app, client, &input.text)
                 {
+                    if soft_errors < 1 && round < protocol::ROUNDS {
+                        soft_errors += 1;
+                        messages.push(json!({
+                            "role": "system",
+                            "content": "Check the relevant SIDE2 work tools before answering about live agent status, questions, or decisions."
+                        }));
+                        continue;
+                    }
                     return Err(Stop::Ungrounded);
                 }
+                if private {
+                    let answer = session.finish_auto(text);
+                    trace.finish(0);
+                    return Ok((Outcome::Work(answer), Stop::Synthesis));
+                }
+                let decision = Decision::Answer(text);
+                trace.direct(&decision);
+                return Ok((Outcome::Direct(decision), Stop::Direct));
+            }
+            Ok(Step::Direct(decision)) => {
                 trace.direct(&decision);
                 return Ok((Outcome::Direct(decision), Stop::Direct));
             }
@@ -251,9 +295,6 @@ async fn execute(
                 trace.thinking_requested = true;
                 if !app.tool_harness(client) {
                     return Err(Stop::Expired);
-                }
-                if round == protocol::ROUNDS {
-                    return Err(Stop::RoundLimit);
                 }
                 if !private
                     && crate::server::awareness::needs_evidence(app, client, &input.text)
@@ -272,13 +313,13 @@ async fn execute(
                     continue;
                 }
                 let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining < THINKING_HEADROOM {
+                if remaining < THINKING_HEADROOM || round == protocol::ROUNDS {
                     trace.thinking(think_stage, false, Some("deadline_tight"));
                     force_final = true;
                     let reply = json!({
                         "granted": false,
                         "reason": "deadline_tight",
-                        "instruction": "Time is short. Give your best supported answer now using available evidence."
+                        "instruction": "Time is short. Give your best supported spoken answer now."
                     })
                     .to_string();
                     messages.push(
@@ -291,9 +332,9 @@ async fn execute(
                 trace.thinking(think_stage, true, None);
                 focused_now = true;
                 let instruction = if private {
-                    "Reconcile the verified evidence carefully, then call finish_work with supporting IDs."
+                    "Reconcile the verified evidence carefully, then give your clear spoken answer."
                 } else {
-                    "Think through the problem carefully, then call answer_general."
+                    "Think through the problem carefully, then give your clear spoken answer."
                 };
                 let reply = json!({"granted": true, "instruction": instruction}).to_string();
                 messages.push(
@@ -302,92 +343,120 @@ async fn execute(
                 messages.push(json!({"role":"tool","tool_call_id":request.id,"content":reply}));
                 continue;
             }
-            Ok(Step::Exact(request)) => {
-                let start = Instant::now();
-                let action = match request.call {
-                    Exact::ReadQuestion { .. } => "read_question",
-                    Exact::WorkSource {} => "work_source",
-                };
-                trace.reads += 1;
-                let answer = timeout(READ_LIMIT, session.exact(request.call))
-                    .await
-                    .map_err(|_| Stop::Deadline)?
-                    .map_err(|_| Stop::Unavailable)?;
-                if !app.tool_harness(client) {
-                    return Err(Stop::Expired);
-                }
-                if let Some(answer) = answer {
-                    trace.step(action, start.elapsed());
-                    return Ok((Outcome::Work(answer), Stop::Exact));
-                }
-                // No open prompt on this verified subject. A question about
-                // a past decision may require a different source. Give only
-                // the typed miss to the read-only catalog.
-                let empty = json!({
-                    "state": "no_open_question",
-                    "items": [],
-                    "coverage": "Pending user prompts only. For past decisions and issues use search_work_history. For current activity use list_agents or read_agent_activity."
-                }).to_string();
-                trace.bytes += empty.len();
-                trace.step("no_open_question", start.elapsed());
-                private = true;
-                messages = private_messages(input, catalog, &session, adaptive);
-                messages.push(
-                    json!({"role":"assistant","content":null,"tool_calls":[request.message]}),
-                );
-                messages.push(json!({"role":"tool","tool_call_id":request.id,"content":empty}));
-                continue;
-            }
-            Ok(Step::Finish(finish)) => {
-                let cited = finish.sources.len();
-                if let Some(answer) = session.finish(finish.answer, finish.sources) {
-                    trace.finish(cited);
-                    return Ok((Outcome::Work(answer), Stop::Synthesis));
-                }
-                Stop::UnknownSource
-            }
             Ok(Step::Reads(mut calls)) => {
-                if !can_read || trace.reads + calls.len() > protocol::READS {
-                    return Err(Stop::ReadLimit);
+                // Once any local read runs, drop public web search and action drafts
+                // for the remainder of the turn (while keeping all local tools and
+                // real conversation history intact!).
+                private = true;
+                if !can_read || trace.reads >= protocol::READS {
+                    force_final = true;
+                    messages.push(json!({
+                        "role": "system",
+                        "content": "You have reached the read budget for this turn. Answer the user naturally with what you have gathered and note any gaps."
+                    }));
+                    continue;
                 }
-                for call in &mut calls {
+                let remaining_reads = protocol::READS.saturating_sub(trace.reads);
+                calls.truncate(remaining_reads);
+
+                // Separate novel reads from repeated reads so we never hard-crash on a repeat.
+                let mut novel = Vec::new();
+                let mut repeats = Vec::new();
+                for mut call in calls {
                     session.bind(&mut call.call);
-                    if !requested.insert(call.call.clone()) {
-                        return Err(Stop::RepeatedRead);
+                    if requested.insert(call.call.clone()) {
+                        novel.push(call);
+                    } else {
+                        repeats.push(call);
                     }
                 }
-                if !private {
-                    // Don't mix previous chat with evidence. Preserve only
-                    // this utterance, typed pointers and fixed style hints.
-                    private = true;
-                    messages = private_messages(input, catalog, &session, adaptive);
+                if !novel.is_empty() {
+                    read_batch(&mut session, &novel, trace, &mut messages).await?;
                 }
-                read_batch(&mut session, &calls, trace, &mut messages).await?;
+                if !repeats.is_empty() {
+                    messages.push(json!({
+                        "role": "assistant",
+                        "content": null,
+                        "tool_calls": repeats.iter().map(|r| &r.message).collect::<Vec<_>>()
+                    }));
+                    for rep in &repeats {
+                        messages.push(json!({
+                            "role": "tool",
+                            "tool_call_id": rep.id,
+                            "content": json!({
+                                "state": "already_read",
+                                "note": "You already retrieved this exact source earlier in this turn. Use the earlier result or inspect another source."
+                            }).to_string()
+                        }));
+                    }
+                }
                 if !app.tool_harness(client) {
                     return Err(Stop::Expired);
                 }
+                if trace.reads >= protocol::READS || trace.bytes >= TOTAL_RESULTS {
+                    force_final = true;
+                    messages.push(json!({
+                        "role": "system",
+                        "content": "You have reached the read budget for this turn. Give your clear spoken answer now using what you gathered."
+                    }));
+                }
                 continue;
             }
-        };
-        // Correct only a rejected final response. No retries of actions,
-        // failed reads, mixed batches or invalid envelopes. Do not include
-        // rejected model text or arguments in the next prompt.
-        if correcting || round == protocol::ROUNDS {
-            return Err(rejected);
+            Err(Stop::Truncated) if !force_final && round < protocol::ROUNDS => {
+                trace.rejected(Stop::Truncated);
+                force_final = true;
+                messages.push(json!({
+                    "role": "system",
+                    "content": "Your previous response ran out of space. Give a clear, direct spoken answer now without calling more tools."
+                }));
+                continue;
+            }
+            Err(stop @ (Stop::InvalidArguments | Stop::InvalidFinish | Stop::MixedBatch | Stop::Denied))
+                if soft_errors < 2 && round < protocol::ROUNDS =>
+            {
+                soft_errors += 1;
+                trace.rejected(stop);
+                if soft_errors >= 2 {
+                    force_final = true;
+                }
+                messages.push(json!({
+                    "role": "system",
+                    "content": "That tool call was invalid. Either call a valid available tool with clean arguments or answer the user directly in plain speech."
+                }));
+                continue;
+            }
+            Err(stop) => return Err(stop),
         }
-        correcting = true;
-        trace.rejected(rejected);
-        let prompt = messages[0]["content"].as_str().ok_or(Stop::Protocol)?;
-        messages[0]["content"] = json!(format!(
-            "{prompt} Your last answer failed validation. Call finish_work once. Put only plain speech in answer. Put the unique supporting IDs in sources. State what the reports cannot verify. Never infer a negative outcome from silence."
-        ));
     }
     Err(Stop::RoundLimit)
 }
 
-// A valid batch can be larger than the concurrency window. Validate all of
-// it before scheduling any work. All waves share one immutable roster and
-// the same subject binding. None may consume the results of a sibling.
+fn trim_observation(mut data: Value, limit: usize) -> String {
+    let serialized = data.to_string();
+    if serialized.len() <= limit {
+        return serialized;
+    }
+    // Trim trailing entries from `items` or `hits` instead of throwing away the whole result.
+    for key in ["items", "hits"] {
+        while data
+            .get(key)
+            .and_then(Value::as_array)
+            .is_some_and(|arr| arr.len() > 1)
+        {
+            if let Some(arr) = data.get_mut(key).and_then(Value::as_array_mut) {
+                arr.pop();
+            }
+            data["truncated"] = json!(true);
+            let s = data.to_string();
+            if s.len() <= limit {
+                return s;
+            }
+        }
+    }
+    json!({"state": "truncated", "note": "Result exceeded budget; narrow to a specific target."})
+        .to_string()
+}
+
 async fn read_batch(
     session: &mut Session<'_>,
     calls: &[Request],
@@ -414,21 +483,13 @@ async fn read_batch(
                 (start.elapsed(), value)
             });
         }
-        // join_all preserves submitted order. Dropping the turn cancels
-        // the outstanding futures and prevents any later window starting.
         completed.extend(join_all(pending).await);
     }
     for (call, (elapsed, mut observation)) in calls.iter().zip(completed) {
         session.related(&call.call, &mut observation);
-        let mut data = observation.data.to_string();
-        if data.len() > MAX_RESULT || data.len() + trace.bytes > TOTAL_RESULTS {
-            observation = Observation::empty("too_large");
-            data = observation.data.to_string();
-        }
+        let budget_left = TOTAL_RESULTS.saturating_sub(trace.bytes).min(MAX_RESULT);
+        let data = trim_observation(observation.data.clone(), budget_left.max(512));
         trace.bytes += data.len();
-        if trace.bytes > TOTAL_RESULTS {
-            return Err(Stop::ContextLimit);
-        }
         if first {
             let target = (calls.len() == 1 && observation.count() > 0).then_some(&call.call);
             session.set_scope(target);

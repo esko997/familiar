@@ -19,7 +19,9 @@ use uuid::Uuid;
 
 pub(super) use dialogue::{Response, evidence, read_only, resolve, respond};
 pub(super) use digest::Thinking;
-pub(super) use ledger::{acknowledge, dismiss, forget, inspect, notices, set_mode};
+pub(super) use ledger::{
+    WorkingMemory, acknowledge, dismiss, forget, inspect, notices, set_mode,
+};
 pub(super) use preferences::style;
 
 #[derive(Deserialize, Default)]
@@ -164,7 +166,7 @@ impl Workspace {
     }
 }
 impl App {
-    fn work_db(&self) -> &SqlitePool {
+    pub(in crate::server) fn work_db(&self) -> &SqlitePool {
         self.awareness
             .as_ref()
             .and_then(|cfg| cfg.trial.as_ref())

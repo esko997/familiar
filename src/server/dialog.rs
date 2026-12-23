@@ -34,7 +34,7 @@ impl Acknowledgements {
         Some(wav)
     }
 }
-use tokio::{sync::oneshot, time::timeout};
+use tokio::time::timeout;
 
 type Sender = SplitSink<WebSocket, Message>;
 
@@ -194,51 +194,65 @@ async fn reply(
         request_id: cmd.request_id,
         revise_id: cmd.revise_id,
     };
-    let (tx, mut rx) = oneshot::channel::<String>();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let mut playback = Playback {
         event,
         app,
         voice: &cmd.voice,
         out,
-        remaining: 2 * 1024 * 1024,
+        remaining: if cmd.streaming {
+            96 * 1024 * 1024 - 256 * 1024
+        } else {
+            2 * 1024 * 1024
+        },
     };
-    let opening = async {
-        // A complete answer drops tx, while a streamed opening sends a
-        // sentence. Both win over filler, including while warming the cache.
+    let streaming_playback = async {
+        // Stream every finished sentence directly to TTS as the model writes it.
+        // If tools or thinking take >1.1 s before sentence 1 arrives, play a brief cue.
         let cue = async {
             tokio::time::sleep(ACK_DELAY).await;
             app.acks.clip(app, &cmd.voice).await
         };
         let first = tokio::select! {
             biased;
-            line=&mut rx => line,
-            clip=cue, if app.upstream.config.conversational => {
-                if let Some(wav)=clip {
-                    playback.play(ACK,&wav,true).await?;
+            line = rx.recv() => line,
+            clip = cue, if app.upstream.config.conversational => {
+                if let Some(wav) = clip {
+                    playback.play(ACK, &wav, true).await?;
                 }
-                rx.await
+                rx.recv().await
             }
         };
-        let Ok(line) = first else {
-            return Ok::<_, Failure>(None);
+        let mut played = Vec::new();
+        let mut degraded = false;
+        let Some(mut next_line) = first else {
+            return Ok::<_, Failure>((played, degraded));
         };
-        let ok = playback.line(&line).await?;
-        Ok(Some((line, ok)))
+        loop {
+            if !playback.line(&next_line).await? {
+                degraded = true;
+                break;
+            }
+            played.push(next_line);
+            match rx.recv().await {
+                Some(line) => next_line = line,
+                None => break,
+            }
+        }
+        Ok((played, degraded))
     };
-    // A complete opening sentence can be audible before the model finishes.
+    // Sentences stream aloud while the model is still generating the rest of the reply.
     // Only turn() commits history, and only after successful model completion.
-    let (answer, early) = tokio::try_join!(turn(app, client, ask, Some(tx)), opening)?;
-    let long = answer.verbatim && cmd.streaming;
-    if long {
-        playback.remaining = 96 * 1024 * 1024 - 256 * 1024;
-    }
+    let (answer, (played, stream_degraded)) =
+        tokio::try_join!(turn(app, client, ask, Some(tx)), streaming_playback)?;
+    let long = cmd.streaming;
     let text = if answer.verbatim && !long && answer.text.len() > 900 {
         "This reply needs a streaming device. Please update Familiar or ask for a summary.".into()
     } else if answer.verbatim {
-        let cap = if long { 450 } else { 900 };
+        let cap = if long { answer.text.len() } else { 900 };
         answer.text[..answer.text.floor_char_boundary(cap)].to_owned()
     } else {
-        spoken::passage(&answer.text)
+        spoken::clean(&answer.text)
     };
     let mut meta = json!({"text":text,"conversation_id":answer.conversation_id});
     if let Some(name) = super::assistants::active(app, client, &answer.conversation_id).await? {
@@ -253,27 +267,30 @@ async fn reply(
         meta["image_id"] = json!(id);
     }
     send(playback.out, Message::Text(format!("A{meta}").into())).await?;
-    let mut rest = match early {
-        Some((line, true)) => text
-            .strip_prefix(&line)
-            .ok_or(Failure::Upstream)?
-            .trim_start(),
-        Some((_, false)) => {
-            playback.event.degraded = true;
-            ""
-        }
-        None if long => answer.text.trim(),
-        None => &text,
+    if stream_degraded {
+        playback.event.degraded = true;
+    }
+    let mut rest = if stream_degraded {
+        ""
+    } else if !played.is_empty() {
+        let spoken_so_far = played.join(" ");
+        text.strip_prefix(&spoken_so_far)
+            .map(str::trim_start)
+            .unwrap_or("")
+    } else if answer.verbatim && long {
+        answer.text.trim()
+    } else {
+        text.as_str()
     };
     while !rest.is_empty() {
-        let cut = if long || (answer.verbatim && rest.len() > 220) {
+        let cut = if long || rest.len() > 220 {
             spoken::segment(rest)
         } else {
             spoken::split(rest)
         };
         if !playback.line(&rest[..cut]).await? {
             playback.event.degraded = true;
-            if long {
+            if long && answer.verbatim {
                 return Err(Failure::Upstream);
             }
             break;

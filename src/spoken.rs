@@ -1,15 +1,43 @@
-//! Both opt-in voice routes synthesize an opening sentence during generation.
-//! The spoken HTTP route waits for a committed answer. The dialog socket can
-//! send an opening early and separately reports the completed exchange.
+//! Voice streaming and spoken-text helpers.
+//! The dialog WebSocket streams completed sentences to TTS as the model
+//! generates them, while the HTTP spoken route takes the opening sentence.
 use crate::server::{Failure, Result};
 use serde_json::{Value, json};
-use tokio::sync::oneshot;
+use std::collections::BTreeMap;
+use tokio::sync::mpsc;
 
 const LIMIT: usize = 450;
-pub type Opening = oneshot::Sender<String>;
+pub type Opening = mpsc::UnboundedSender<String>;
 
+/// Strip lightweight markdown for spoken delivery without artificially
+/// truncating thoughtful replies.
+pub fn clean(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let body = trimmed.trim_start_matches('#').trim();
+        let body = body
+            .strip_prefix("- ")
+            .or_else(|| body.strip_prefix("* "))
+            .unwrap_or(body);
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        for ch in body.chars() {
+            if !matches!(ch, '*' | '`') {
+                out.push(ch);
+            }
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Bounded passage helper retained for legacy single-packet `/v1/audio/spoken`.
 pub fn passage(raw: &str) -> String {
-    let mut text = raw.trim().replace(['*', '`'], "");
+    let mut text = clean(raw);
     if text.len() > LIMIT {
         let prefix = &text[..text.floor_char_boundary(LIMIT)];
         let end = prefix
@@ -73,18 +101,71 @@ pub fn split(text: &str) -> usize {
 }
 
 #[derive(Default)]
+struct ToolAcc {
+    id: String,
+    kind: String,
+    name: String,
+    arguments: String,
+}
+
+#[derive(Default)]
 struct Decoder {
     pending: Vec<u8>,
     total: usize,
+    model: Option<String>,
     content: String,
-    finished: bool,
+    emitted_clean: usize,
+    streamed_any: bool,
+    tools: BTreeMap<usize, ToolAcc>,
+    finish_reason: Option<String>,
     done: bool,
 }
 
 impl Decoder {
-    fn push(&mut self, chunk: &[u8], opening: &mut Option<Opening>) -> Result<()> {
+    fn flush_sentences(&mut self, tx: Option<&Opening>, final_flush: bool) {
+        let Some(tx) = tx else { return };
+        if !self.tools.is_empty() {
+            return;
+        }
+        let cleaned = clean(&self.content);
+        if self.emitted_clean >= cleaned.len() {
+            return;
+        }
+        let mut rest = &cleaned[self.emitted_clean..];
+        while !rest.is_empty() {
+            if let Some(cut) = boundary(rest) {
+                let piece = rest[..cut].trim();
+                if !piece.is_empty() && tx.send(piece.to_owned()).is_ok() {
+                    self.streamed_any = true;
+                }
+                let next_start = rest[cut..].len() - rest[cut..].trim_start().len();
+                self.emitted_clean += cut + next_start;
+                rest = &cleaned[self.emitted_clean..];
+            } else if rest.len() >= 220 {
+                let cut = segment(rest);
+                let piece = rest[..cut].trim();
+                if !piece.is_empty() && tx.send(piece.to_owned()).is_ok() {
+                    self.streamed_any = true;
+                }
+                let next_start = rest[cut..].len() - rest[cut..].trim_start().len();
+                self.emitted_clean += cut + next_start;
+                rest = &cleaned[self.emitted_clean..];
+            } else if final_flush {
+                let piece = rest.trim();
+                if !piece.is_empty() && tx.send(piece.to_owned()).is_ok() {
+                    self.streamed_any = true;
+                }
+                self.emitted_clean = cleaned.len();
+                break;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn push(&mut self, chunk: &[u8], tx: Option<&Opening>, allow_tools: bool) -> Result<()> {
         self.total += chunk.len();
-        if self.total > 1024 * 1024 {
+        if self.total > 2 * 1024 * 1024 {
             return Err(Failure::Upstream);
         }
         for part in chunk.split_inclusive(|&b| b == b'\n') {
@@ -106,32 +187,48 @@ impl Decoder {
                     if event.get("error").is_some() {
                         return Err(Failure::Upstream);
                     }
-                    let choice = &event["choices"][0];
-                    if let Some(delta) = choice["delta"]["content"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
+                    if self.model.is_none()
+                        && let Some(m) = event["model"].as_str()
                     {
-                        if self.finished {
-                            return Err(Failure::Upstream);
-                        }
-                        self.content.push_str(delta);
-                        if self.content.len() > 32768 || self.content.contains("<think>") {
-                            return Err(Failure::Upstream);
-                        }
-                        if opening.is_some() && self.content.len() <= 512 {
-                            let so_far = self.content.trim_start().replace(['*', '`'], "");
-                            if let Some(i) = boundary(&so_far)
-                                && let Some(tx) = opening.take()
-                            {
-                                let _ = tx.send(so_far[..i].into());
+                        self.model = Some(m.to_owned());
+                    }
+                    let choice = &event["choices"][0];
+                    let delta = &choice["delta"];
+                    if allow_tools
+                        && let Some(calls) = delta["tool_calls"].as_array()
+                    {
+                        for call in calls {
+                            let idx = call["index"].as_u64().unwrap_or(0) as usize;
+                            let entry = self.tools.entry(idx).or_default();
+                            if let Some(id) = call["id"].as_str() {
+                                entry.id.push_str(id);
+                            }
+                            if let Some(kind) = call["type"].as_str() {
+                                entry.kind = kind.to_owned();
+                            }
+                            if let Some(name) = call["function"]["name"].as_str() {
+                                entry.name.push_str(name);
+                            }
+                            if let Some(args) = call["function"]["arguments"].as_str() {
+                                entry.arguments.push_str(args);
                             }
                         }
                     }
-                    if let Some(reason) = choice["finish_reason"].as_str() {
-                        if !matches!(reason, "stop" | "length") {
+                    if let Some(text) = delta["content"].as_str().filter(|s| !s.is_empty()) {
+                        if self.finish_reason.is_some() {
                             return Err(Failure::Upstream);
                         }
-                        self.finished = true;
+                        self.content.push_str(text);
+                        if self.content.len() > 65536 || self.content.contains("<think>") {
+                            return Err(Failure::Upstream);
+                        }
+                        self.flush_sentences(tx, false);
+                    }
+                    if let Some(reason) = choice["finish_reason"].as_str() {
+                        if !matches!(reason, "stop" | "length" | "tool_calls") {
+                            return Err(Failure::Upstream);
+                        }
+                        self.finish_reason = Some(reason.to_owned());
                     }
                 }
             }
@@ -139,25 +236,110 @@ impl Decoder {
         }
         Ok(())
     }
-    fn finish(self) -> Result<String> {
-        if !self.finished
+
+    fn finish_text(mut self, tx: Option<&Opening>) -> Result<String> {
+        let Some(reason) = self.finish_reason.as_deref() else {
+            return Err(Failure::Upstream);
+        };
+        if !matches!(reason, "stop" | "length")
             || !self.done
             || self.content.trim().is_empty()
             || !self.pending.trim_ascii().is_empty()
         {
             return Err(Failure::Upstream);
         }
+        self.flush_sentences(tx, true);
         Ok(self.content.trim().to_owned())
     }
+
+    fn finish_completion(mut self, tx: Option<&Opening>) -> Result<Streamed> {
+        let Some(reason) = self.finish_reason.clone() else {
+            return Err(Failure::Upstream);
+        };
+        if !self.done || !self.pending.trim_ascii().is_empty() {
+            return Err(Failure::Upstream);
+        }
+        let has_tools = !self.tools.is_empty();
+        if !has_tools && matches!(reason.as_str(), "stop" | "length") {
+            self.flush_sentences(tx, true);
+        }
+        let mut message = json!({
+            "role": "assistant",
+            "content": if self.content.is_empty() { Value::Null } else { json!(self.content) }
+        });
+        if has_tools {
+            let calls: Vec<Value> = self
+                .tools
+                .into_values()
+                .map(|t| {
+                    json!({
+                        "id": t.id,
+                        "type": if t.kind.is_empty() { "function" } else { &t.kind },
+                        "function": {
+                            "name": t.name,
+                            "arguments": t.arguments
+                        }
+                    })
+                })
+                .collect();
+            message["tool_calls"] = json!(calls);
+        }
+        let mut value = json!({
+            "choices": [{
+                "finish_reason": reason,
+                "message": message
+            }]
+        });
+        if let Some(model) = self.model {
+            value["model"] = json!(model);
+        }
+        Ok(Streamed {
+            value,
+            streamed_speech: self.streamed_any,
+        })
+    }
+}
+
+pub struct Streamed {
+    pub value: Value,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub streamed_speech: bool,
 }
 
 pub async fn read(mut response: reqwest::Response, tx: Opening) -> Result<String> {
     let mut decoder = Decoder::default();
-    let mut opening = Some(tx);
     while let Some(chunk) = response.chunk().await? {
-        decoder.push(&chunk, &mut opening)?;
+        decoder.push(&chunk, Some(&tx), false)?;
     }
-    decoder.finish()
+    decoder.finish_text(Some(&tx))
+}
+
+/// Read either an SSE stream or a standard JSON completion response.
+/// When streaming plain text (no tool calls), emits finished sentences to `tx`
+/// live while the model continues generating.
+pub async fn read_completion(
+    mut response: reqwest::Response,
+    max_json: usize,
+    tx: Option<&Opening>,
+) -> Result<Streamed> {
+    let sse = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|s| s.to_str().ok())
+        .is_some_and(|s| s.starts_with("text/event-stream"));
+    if sse {
+        let mut decoder = Decoder::default();
+        while let Some(chunk) = response.chunk().await? {
+            decoder.push(&chunk, tx, true)?;
+        }
+        return decoder.finish_completion(tx);
+    }
+    let raw = crate::upstream::bounded(Ok(response), max_json).await?;
+    let value: Value = serde_json::from_slice(&raw).map_err(|_| Failure::Upstream)?;
+    Ok(Streamed {
+        value,
+        streamed_speech: false,
+    })
 }
 
 // Length-delimited JSON followed by one aligned WAV, so the device can
@@ -188,21 +370,49 @@ mod tests {
     #[test]
     fn incremental_utf8_and_private_deltas() {
         let first = "Le café is French for coffee and is also a place to meet people.";
-        let msg = json!({"choices":[{"delta":{"reasoning_content":"SECRET", "content":format!("{first} More.")}}]});
-        let (tx, mut rx) = oneshot::channel();
-        let mut tx = Some(tx);
+        let second = "It is especially popular in the morning when folks stop by for espresso.";
+        let msg = json!({"choices":[{"delta":{"reasoning_content":"SECRET", "content":format!("{first} {second}")}}]});
+        let (tx, mut rx) = mpsc::unbounded_channel();
         let mut d = Decoder::default();
         for byte in format!(":ping\r\ndata: {msg}\r\n\r\n").bytes() {
-            d.push(&[byte], &mut tx).unwrap();
+            d.push(&[byte], Some(&tx), false).unwrap();
         }
         assert_eq!(rx.try_recv().unwrap(), first);
         d.push(
             b"data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
-            &mut tx,
+            Some(&tx),
+            false,
         )
         .unwrap();
-        assert_eq!(d.finish().unwrap(), format!("{first} More."));
+        assert_eq!(d.finish_text(Some(&tx)).unwrap(), format!("{first} {second}"));
+        assert_eq!(rx.try_recv().unwrap(), second);
     }
+
+    #[test]
+    fn tool_call_sse_reassembles_without_emitting_speech() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut d = Decoder::default();
+        for chunk in [
+            "data: {\"model\":\"qwen4\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"fleet_overview\",\"arguments\":\"{\\\"scope\\\":\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"active\\\"}\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+        ] {
+            d.push(chunk.as_bytes(), Some(&tx), true).unwrap();
+        }
+        let streamed = d.finish_completion(Some(&tx)).unwrap();
+        assert!(!streamed.streamed_speech);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(streamed.value["model"], "qwen4");
+        assert_eq!(
+            streamed.value["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
+            "fleet_overview"
+        );
+        assert_eq!(
+            streamed.value["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"],
+            "{\"scope\":\"active\"}"
+        );
+    }
+
     #[test]
     fn partial_answers_are_rejected() {
         for bytes in [
@@ -213,17 +423,27 @@ mod tests {
         ] {
             let mut d = Decoder::default();
             assert!(
-                d.push(bytes.as_bytes(), &mut None)
-                    .and_then(|_| d.finish())
+                d.push(bytes.as_bytes(), None, false)
+                    .and_then(|_| d.finish_text(None))
                     .is_err()
             );
         }
         assert!(
             Decoder::default()
-                .push(&vec![0; 1024 * 1024 + 1], &mut None)
+                .push(&vec![0; 2 * 1024 * 1024 + 1], None, false)
                 .is_err()
         );
     }
+
+    #[test]
+    fn clean_strips_markdown_without_truncating() {
+        let long = format!("## Summary\n- **First** point with `code`. {}", "word ".repeat(150));
+        let cleaned = clean(&long);
+        assert!(cleaned.len() > 600);
+        assert!(!cleaned.contains('*') && !cleaned.contains('`') && !cleaned.contains('#'));
+        assert!(cleaned.starts_with("Summary First point with code."));
+    }
+
     #[test]
     fn passage_bounds() {
         assert_eq!(passage(&"界".repeat(300)).len(), 450);

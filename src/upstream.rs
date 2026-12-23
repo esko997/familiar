@@ -25,23 +25,23 @@ pub(crate) fn configure_generation(body: &mut Value) {
     body["max_tokens"] = match (planner, muse) {
         (true, true) => json!(256),
         (true, false) => json!(112),
-        (false, _) => json!(768),
+        (false, _) => json!(2048),
     };
 }
 
-// Focused reasoning pass: keep a full 768-token answer reserve on top of the
-// thinking budget so tool arguments are not truncated by finish_reason="length".
+// Focused reasoning pass: keep a full 2048-token answer reserve on top of the
+// thinking budget so thoughtful answers or tool arguments are never truncated.
 // Avalon reads reasoning_effort and reasoning_budget_tokens as top-level fields.
 pub(crate) fn configure_focused_generation(body: &mut Value, reasoning_budget_tokens: u32) {
     let muse = body["model"] == "muse-glimmer-1.5-30b";
     if muse {
         body["chat_template_kwargs"] = json!({"reasoning_effort":"high"});
-        body["max_tokens"] = json!(1024);
+        body["max_tokens"] = json!(2048);
     } else {
         body["chat_template_kwargs"] = json!({"enable_thinking":true});
         body["reasoning_effort"] = json!("high");
         body["reasoning_budget_tokens"] = json!(reasoning_budget_tokens);
-        body["max_tokens"] = json!(768_u32.saturating_add(reasoning_budget_tokens));
+        body["max_tokens"] = json!(2048_u32.saturating_add(reasoning_budget_tokens));
     }
 }
 
@@ -311,7 +311,7 @@ mod tests {
                 let mut answer = json!({"model":model,"stream":stream});
                 configure_generation(&mut answer);
                 assert_eq!(answer["chat_template_kwargs"], options);
-                assert_eq!(answer["max_tokens"], 768);
+                assert_eq!(answer["max_tokens"], 2048);
                 assert_eq!(answer["stream"], stream);
             }
         }
@@ -324,12 +324,12 @@ mod tests {
         assert_eq!(qwen["chat_template_kwargs"], json!({"enable_thinking":true}));
         assert_eq!(qwen["reasoning_effort"], json!("high"));
         assert_eq!(qwen["reasoning_budget_tokens"], json!(256));
-        assert_eq!(qwen["max_tokens"], json!(1024));
+        assert_eq!(qwen["max_tokens"], json!(2304));
 
         let mut muse = json!({"model":"muse-glimmer-1.5-30b","stream":false});
         configure_focused_generation(&mut muse, 256);
         assert_eq!(muse["chat_template_kwargs"], json!({"reasoning_effort":"high"}));
-        assert_eq!(muse["max_tokens"], json!(1024));
+        assert_eq!(muse["max_tokens"], json!(2048));
         assert!(muse.get("reasoning_budget_tokens").is_none());
     }
 }

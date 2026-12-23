@@ -280,7 +280,7 @@ fn words(s: &str) -> std::collections::HashSet<String> {
         })
         .collect()
 }
-fn rank(query: &str, rows: Vec<(String, String)>) -> String {
+fn rank_entries(query: &str, rows: Vec<(String, String)>, limit: usize) -> Vec<(String, String)> {
     let target = words(query);
     let mut hits = vec![];
     for (page, body) in rows {
@@ -292,24 +292,62 @@ fn rank(query: &str, rows: Vec<(String, String)>) -> String {
             .filter(|w| content.contains(*w) || t.contains(*w))
             .count();
         if matched > 0 && matched * 2 >= target.len() {
-            hits.push((matched * 10 + title, body));
+            hits.push((matched * 10 + title, page, body));
         }
     }
     hits.sort_by_key(|v| std::cmp::Reverse(v.0));
-    let mut picked = vec![];
-    for (_, body) in hits {
-        if !picked.contains(&body) {
-            picked.push(body)
+    let mut picked: Vec<(String, String)> = vec![];
+    for (_, page, body) in hits {
+        if !picked.iter().any(|(_, b)| b == &body) {
+            picked.push((page, body));
         }
-        if picked.len() == 3 {
+        if picked.len() == limit {
             break;
         }
     }
+    picked
+}
+
+fn rank(query: &str, rows: Vec<(String, String)>) -> String {
+    let picked = rank_entries(query, rows, 3);
     if picked.is_empty() {
         return "I couldn't find that in the memories available to this device.".into();
     }
-    format!("From your memory. {}", picked.join(" "))
+    let bodies: Vec<&str> = picked.iter().map(|(_, b)| b.as_str()).collect();
+    format!("From your memory. {}", bodies.join(" "))
 }
+
+pub(super) fn allowed(app: &App, client: &Identity) -> bool {
+    app.library.is_some()
+        && client.can(Scope::Memory)
+        && (client.group() == "owner" || app.workspace(client).is_some())
+}
+
+/// Composable local SilverBullet memory search for the inquiry harness.
+pub(super) async fn query_tool(app: &App, query: &str) -> Result<Value> {
+    let source = app.library.clone().ok_or(Failure::Unavailable)?;
+    let mut rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT 'Memory/familiar-voice',body FROM memory_outbox ORDER BY rowid DESC",
+    )
+    .fetch_all(&app.db)
+    .await?;
+    rows.extend(
+        tokio::task::spawn_blocking(move || source.rows())
+            .await
+            .map_err(|_| Failure::Unavailable)?,
+    );
+    let picked = rank_entries(query, rows, 6);
+    let items: Vec<Value> = picked
+        .into_iter()
+        .map(|(page, text)| json!({"page": page, "text": text}))
+        .collect();
+    Ok(json!({
+        "state": if items.is_empty() { "empty" } else { "ok" },
+        "source": "Personal SilverBullet memory",
+        "items": items
+    }))
+}
+
 pub(super) async fn handle(
     app: &App,
     client: &Identity,
@@ -317,7 +355,7 @@ pub(super) async fn handle(
     write: bool,
     text: String,
 ) -> Result<Turn> {
-    if app.library.is_none() || client.group() != "owner" || !client.can(Scope::Memory) {
+    if !allowed(app, client) {
         return Err(Failure::Forbidden);
     }
     if write {

@@ -191,6 +191,8 @@ pub(in crate::server) async fn respond(
     answer: Response,
 ) -> Result<Turn> {
     app.workspace(client).ok_or(Failure::Forbidden)?;
+    let user_text = input.text.clone();
+    let reply_text = answer.text.clone();
     let kind = answer.frame.map_or(store::Kind::Private, |f| {
         store::Kind::Work(json!(f).to_string(), answer.seen)
     });
@@ -204,6 +206,10 @@ pub(in crate::server) async fn respond(
         kind,
     )
     .await?;
+    if app.tool_harness(client) {
+        app.working_memory
+            .record(&turn.conversation_id, &user_text, &reply_text);
+    }
     // Reading a work question does not select a pending answer on this device.
     app.actions
         .context

@@ -127,7 +127,7 @@ pub(super) async fn respond(
             .as_ref()
             .is_some_and(|id| app.actions.context.focus_id(&client.id, id).is_some());
     let answer = if app.tool_harness(client) {
-        match harness::run(app, client, &input, &history, &catalog).await {
+        match harness::run(app, client, &input, &history, &catalog, opening.clone()).await {
             harness::Outcome::Direct(decision) => Ok(Ok(decision)),
             harness::Outcome::Work(response) => {
                 return super::awareness::respond(app, client, input, response).await;
@@ -155,7 +155,14 @@ pub(super) async fn respond(
             }
             let private = private_command(&input.text)
                 || super::awareness::private_topic(app, client, &input.text);
-            return result(app, client, input, text, false, private).await;
+            let user_text = input.text.clone();
+            let reply_text = text.clone();
+            let turn = result(app, client, input, text, false, private).await?;
+            if app.tool_harness(client) {
+                app.working_memory
+                    .record(&turn.conversation_id, &user_text, &reply_text);
+            }
+            return Ok(turn);
         }
         Ok(Ok(Decision::Tool(call))) => call,
         // An invalid, interrupted, or unsupported call cannot fall through

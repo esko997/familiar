@@ -758,6 +758,70 @@ pub(in crate::server) async fn acknowledge(
     Ok(r.rows_affected() == 1)
 }
 
+fn clip(s: &str, max: usize) -> &str {
+    let s = s.trim();
+    if s.len() <= max {
+        s
+    } else {
+        &s[..s.floor_char_boundary(max)]
+    }
+}
+
+/// Bounded in-memory conversational working memory for the personal inquiry
+/// harness. Keeps recent chat + work exchanges available to the local model
+/// without writing plaintext private transcripts into SQLite.
+#[derive(Default)]
+pub(in crate::server) struct WorkingMemory(
+    std::sync::Mutex<std::collections::HashMap<String, std::collections::VecDeque<(i64, String, String)>>>,
+);
+
+impl WorkingMemory {
+    pub(in crate::server) fn record(&self, thread_id: &str, user_text: &str, assistant_text: &str) {
+        let user = clip(user_text, 2000);
+        let assistant = clip(assistant_text, 2000);
+        if user.is_empty() || assistant.is_empty() {
+            return;
+        }
+        let cutoff = now() - 86_400;
+        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, q| {
+            while q.front().is_some_and(|(ts, _, _)| *ts < cutoff) {
+                q.pop_front();
+            }
+            !q.is_empty()
+        });
+        if !map.contains_key(thread_id) && map.len() >= 64 {
+            if let Some(oldest) = map
+                .iter()
+                .min_by_key(|(_, q)| q.back().map_or(0, |(ts, _, _)| *ts))
+                .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest);
+            }
+        }
+        let q = map.entry(thread_id.to_owned()).or_default();
+        q.push_back((now(), user.to_owned(), assistant.to_owned()));
+        while q.len() > 12 {
+            q.pop_front();
+        }
+    }
+
+    pub(in crate::server) fn load(&self, thread_id: &str, limit: usize) -> Vec<(String, String)> {
+        let cutoff = now() - 86_400;
+        let map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(q) = map.get(thread_id) else {
+            return vec![];
+        };
+        let valid: Vec<(String, String)> = q
+            .iter()
+            .filter(|(ts, _, _)| *ts >= cutoff)
+            .map(|(_, u, a)| (u.clone(), a.clone()))
+            .collect();
+        let skip = valid.len().saturating_sub(limit);
+        valid.into_iter().skip(skip).collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

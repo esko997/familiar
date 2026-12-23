@@ -92,6 +92,7 @@ impl IntoResponse for Failure {
 
 struct App {
     awareness: Option<awareness::Workspace>,
+    working_memory: awareness::WorkingMemory,
     traces: conversation::Traces,
     handbook: Option<handbook::Handbook>,
     library: Option<Arc<library::Library>>,
@@ -247,7 +248,7 @@ async fn status(State(app): State<Shared>, Extension(client): Extension<Identity
         voices.extend_from_slice(&piper.voices);
     }
     Json(
-        json!({"name":"Familiar","tool_harness":app.tool_harness(&client),"awareness":app.workspace(&client).is_some(),"awareness_pilot_until":app.workspace(&client).and_then(|a| a.pilot_until),"handbook":app.handbook.is_some() && client.can(Scope::Search),"library":app.library.is_some() && client.group()=="owner" && client.can(Scope::Memory),"questions":app.actions.questions.enabled() && client.can(Scope::Questions),"assistants":app.actions.assistants.as_ref().filter(|_|client.can(Scope::Assistants)).map(|api|api.names()).unwrap_or_default(),"conversational":c.conversational,"project_memory":client.can(Scope::Memory),"linked":app.access.partner(&client).is_some(),"shared_recent":app.access.companion(&client).is_some(),"existing_agents":app.actions.existing.is_some() && client.can(Scope::Dispatch),"workspace":app.actions.workspace.is_some() && client.can(Scope::Workspace),"dispatch":app.actions.dispatch.is_some() && client.can(Scope::Dispatch),"notes":app.actions.notes.is_some() && client.can(Scope::Notes),"image_generation":app.renderer.is_some() && client.can(Scope::Images),"voice_choices":voices,"live_captions":app.captions.is_some(),"voice_dialog":app.captions.is_some() && c.stt.is_some() && c.tts.is_some(),"quick_voice":app.upstream.quick.is_some(),"version":env!("CARGO_PKG_VERSION"),"model":c.model,
+        json!({"name":"Familiar","tool_harness":app.tool_harness(&client),"awareness":app.workspace(&client).is_some(),"awareness_pilot_until":app.workspace(&client).and_then(|a| a.pilot_until),"handbook":app.handbook.is_some() && client.can(Scope::Search),"library":library::allowed(&app, &client),"questions":app.actions.questions.enabled() && client.can(Scope::Questions),"assistants":app.actions.assistants.as_ref().filter(|_|client.can(Scope::Assistants)).map(|api|api.names()).unwrap_or_default(),"conversational":c.conversational,"project_memory":client.can(Scope::Memory),"linked":app.access.partner(&client).is_some(),"shared_recent":app.access.companion(&client).is_some(),"existing_agents":app.actions.existing.is_some() && client.can(Scope::Dispatch),"workspace":app.actions.workspace.is_some() && client.can(Scope::Workspace),"dispatch":app.actions.dispatch.is_some() && client.can(Scope::Dispatch),"notes":app.actions.notes.is_some() && client.can(Scope::Notes),"image_generation":app.renderer.is_some() && client.can(Scope::Images),"voice_choices":voices,"live_captions":app.captions.is_some(),"voice_dialog":app.captions.is_some() && c.stt.is_some() && c.tts.is_some(),"quick_voice":app.upstream.quick.is_some(),"version":env!("CARGO_PKG_VERSION"),"model":c.model,
         "device":client.id!="owner","agents_read":client.can(Scope::Agents),"watches":client.can(Scope::Agents)&&app.watches.is_some(),"agent_sessions":client.can(Scope::Agents) && app.sessions().is_some(),
         "search_configured":client.can(Scope::Search) && app.upstream.search_url.is_some(),"timezone":c.timezone,
         "spoken_turns":c.tts.is_some(), "transcription_configured":c.stt.is_some(),"speech_configured":c.tts.is_some()}),
@@ -394,12 +395,16 @@ async fn handle_turn(
     {
         return questions::handle(app, client, input, intent).await;
     }
-    if !explicit_image && let Some(query) = handbook::parse(&input.text) {
+    if !explicit_image
+        && !app.tool_harness(client)
+        && let Some(query) = handbook::parse(&input.text)
+    {
         return handbook::handle(app, client, input, query).await;
     }
     if !explicit_image
         && app.library.is_some()
         && let Some((write, query)) = library::parse(&input.text)
+        && (write || !app.tool_harness(client))
     {
         return library::handle(app, client, input, write, query).await;
     }
@@ -633,11 +638,11 @@ async fn spoken_turn(
 ) -> Result<Response> {
     check_voice(&app, &v.voice)?;
     let _permit = app.speech.try_acquire().map_err(|_| Failure::Busy)?;
-    let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     // Structured concurrency keeps synthesis tied to this request even
     // when the model fails or a device disconnects. Replays skip the model.
     let early = async {
-        let Ok(line) = rx.await else {
+        let Some(line) = rx.recv().await else {
             return Ok::<_, Failure>(None);
         };
         let wave = app.upstream.synthesize(&line, Some(&v.voice)).await.ok();
@@ -834,6 +839,7 @@ pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
     }
     let app = Arc::new(App {
         awareness,
+        working_memory: awareness::WorkingMemory::default(),
         traces: conversation::Traces::default(),
         renderer,
         handbook: handbook::Handbook::open(config.connectors.as_deref())?,
