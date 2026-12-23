@@ -11,7 +11,7 @@ void Companion::picker(uint8_t index, uint8_t volume, const char *name,
   ox = oy = 0;
   flip = 1;
 
-  const uint32_t accents[] = {aqua, 0xb4f78a, gold, 0xd5b7ff, 0xb4ec5a};
+  const uint32_t accents[] = {aqua, gold};
   static_assert(sizeof accents / sizeof accents[0] == profileCount,
                 "One accent per companion");
   const uint32_t accent = accents[index];

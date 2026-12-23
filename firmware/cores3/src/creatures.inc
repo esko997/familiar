@@ -1,24 +1,24 @@
-// Draw the companions in layers, from the far wings to the moving pupils.
-// All positions are on the same half-resolution grid as the original face.
+// Draw Inkwell (index 1), the midnight-plum black cat from The Night Shift,
+// on the same 160x120 half-resolution pixel grid as Orbit.
 void Companion::creature(uint8_t index, float t, Mode mode, float level) {
-  const bool moss = index == 1, ember = index == 2, goblin = index == 4;
+  (void)index;
   const bool sleep = mode == Mode::Doze, hear = mode == Mode::Listening,
              talk = mode == Mode::Speaking,
              think = mode == Mode::Thinking || mode == Mode::Linking ||
                      mode == Mode::Transcribing,
              happy = mode == Mode::Happy || mode == Mode::Answer;
-  const float phase = t * (sleep ? 1.8f : happy ? 6.f : 2.6f);
-  const int pulse = hear || talk ? lroundf(2 * level) : 0;
+  const float phase = t * (sleep ? 1.5f : happy ? 5.2f : 2.3f);
+  const int pulse = hear || talk ? lroundf(2.f * level) : 0;
+
   ox = 80 + motion.horizontal();
-  oy = 54 + nod + motion.vertical() +
+  oy = 56 + nod + motion.vertical() +
        (sleep  ? 4
         : hear ? -2
                : 0) +
-       lroundf((sleep ? 1.f : 1.6f) * sinf(phase)) - (talk ? pulse : 0);
+       lroundf((sleep ? 0.8f : 1.2f) * sinf(phase)) - (talk ? pulse / 2 : 0);
   flip = 1;
 
-  // Rounded silhouettes with a stepped, one-pixel contour. Coalesce adjacent
-  // rows of the same width to limit the number of canvas writes.
+  // Rounded pixel silhouette with stepped 1px contour (matches Orbit's crisp style).
   auto curved = [&](int x, int y, int w, int h, int r, uint32_t color) {
     int edge = r, start = 0;
     for (int i = 0; i < r; ++i) {
@@ -37,411 +37,212 @@ void Companion::creature(uint8_t index, float t, Mode mode, float level) {
     rect(x, y + start, w, h - 2 * start, color);
   };
 
-  if (moss) {
-    constexpr uint32_t pine = 0x12605b, fern = 0x249873, leaf = 0x62cf79,
-                       lime = 0xb1e96b, dew = 0xf0ff9c;
-    // A seedling in a green hood, with a pair of dangling roots.
-    for (int s : {-1, 1}) {
-      flip = s;
-      int kick = sleep ? 0 : lroundf(1.5f * sinf(phase + s));
-      bevel(5, 25 + kick, 9, 11, 3, ink);
-      bevel(7, 26 + kick, 5, 8, 2, fern);
-      rect(8, 31 + kick, 3, 3, leaf);
-    }
-    flip = 1;
-    curved(-15, 6, 30, 26, 13, ink);
-    curved(-13, 8, 26, 22, 11, pine);
-    curved(-8, 15, 16, 14, 7, fern);
-    bevel(-3, 22, 6, 5, 2, lime);
-    rect(-1, 23, 2, 2, dew);
-    for (int s : {-1, 1}) {
-      flip = s;
-      bevel(3, 13, 12, 10, 4, pine);
-      bevel(3, 12, 12, 9, 4, leaf);
-      rect(7, 18, 5, 2, lime);
+  // Midnight-plum cat palette inspired by Night Shift Study 04.
+  constexpr uint32_t furDeep = 0x18132a, furMid = 0x2a1f45, furSoft = 0x3b2c5c,
+                     furRim = 0x5d4785, earIn = 0x7c4a6b, earWarm = 0xa06584,
+                     collar = 0x8e2d44, collarHi = 0xb5445b,
+                     amberDeep = 0xd4761c, amber = 0xffb338, amberGlow = 0xffe484,
+                     nosePink = 0xc97b8e, parchment = 0xf5e5c2,
+                     parchShade = 0xd4bb8e, waxRed = 0xc93545, waxHi = 0xf0656f;
 
-      // The outer end of each leaf pivots about the head. Stagger the
-      // movement so the two tips sway independently in the breeze.
-      int lift = sleep  ? -6
-                 : hear ? 2 + pulse
-                        : lroundf(2 * sinf(phase + s)) + s * motion.sway();
-      static const uint8_t radius[] = {4,  5,  6,  7,  8,  9,  10, 11,
-                                       11, 11, 11, 11, 11, 11, 10, 10,
-                                       9,  9,  8,  7,  6,  5,  4,  2};
-      for (int i = 0; i < 24; ++i) {
-        int y = -11 - i * (16 + lift) / 23;
-        int r = radius[i];
-        rect(10 + i, y - r, 1, 2 * r + 1, ink);
-        if (i < 22) {
-          rect(10 + i, y - r + 2, 1, 2 * r - 3, fern);
-          rect(10 + i, y - r + 2, 1, r, leaf);
-          rect(10 + i, y - r + 2, 1, 2, lime);
-          rect(10 + i, y, 1, 2, pine);
-          if (i > 8 && i < 18) {
-            int vein = i % 5;
-            rect(10 + i, y - vein - 1, 1, 2, fern);
-            rect(10 + i, y + vein + 1, 1, 2, leaf);
-          }
-        }
-      }
+  // 1. Curled tail sweeping softly behind Inkwell's right flank.
+  {
+    const int swish = sleep ? -1 : lroundf(3.f * sinf(phase * 0.9f)) + motion.sway();
+    for (int i = 0; i < 16; ++i) {
+      float u = i / 15.f;
+      int tx = 16 + lroundf(16.f * u + 4.f * sinf(u * 2.4f));
+      int ty = 26 - lroundf(20.f * u * u) + (i > 6 ? swish * (i - 6) / 10 : 0);
+      int rad = i < 4 ? 4 : i < 12 ? 3 : 2;
+      curved(tx - rad - 1, ty - rad - 1, 2 * rad + 2, 2 * rad + 2, rad + 1, ink);
     }
-    flip = 1;
-    curved(-27, -17, 54, 36, 17, ink);
-    curved(-25, -15, 50, 32, 15, fern);
-    curved(-24, -15, 48, 27, 13, leaf);
-    curved(-22, -14, 43, 22, 11, lime);
-    curved(-22, -9, 44, 26, 13, pine);
-    curved(-21, -7, 42, 23, 11, 0xf4c998);
-    curved(-21, -7, 42, 21, 10, 0xfff3ce);
-    for (int s : {-1, 1}) {
-      flip = s;
-      bool wave = happy && s == 1;
-      int x = wave ? 23 : 12, y = wave ? 5 + lroundf(3 * sinf(t * 13)) : 15;
-      curved(x, y, 10, 13, 5, ink);
-      curved(x + 2, y + 1, 6, 10, 3, fern);
-      bevel(x + 2, y + 2, 6, 6, 2, leaf);
-      rect(x + 3, y + 3, 3, 2, lime);
+    for (int i = 0; i < 16; ++i) {
+      float u = i / 15.f;
+      int tx = 16 + lroundf(16.f * u + 4.f * sinf(u * 2.4f));
+      int ty = 26 - lroundf(20.f * u * u) + (i > 6 ? swish * (i - 6) / 10 : 0);
+      int rad = i < 4 ? 3 : i < 12 ? 2 : 1;
+      curved(tx - rad, ty - rad, 2 * rad, 2 * rad, rad, i > 11 ? furRim : furMid);
     }
-    flip = 1;
-    // A primrose tucked behind one ear.
-    int bloom = sleep ? 2 : lroundf(sinf(phase));
-    bevel(-23, -22 + bloom, 8, 14, 3, pine);
-    bevel(-26, -19 + bloom, 14, 8, 3, pine);
-    bevel(-22, -21 + bloom, 6, 12, 2, 0xff98a0);
-    bevel(-25, -18 + bloom, 12, 6, 2, 0xffb8b1);
-    bevel(-21, -17 + bloom, 4, 4, 1, 0xffcf45);
-    rect(-21, -17 + bloom, 2, 2, cream);
-    rect(-8, -12, 6, 2, dew);
-    rect(0, -12, 2, 2, dew);
-  } else if (ember) {
-    constexpr uint32_t ruby = 0x952849, red = 0xdb4147, coral = 0xff6650,
-                       apricot = 0xffab5c, honey = 0xffd16c;
-    // Scalloped wing membranes, folded down when resting.
-    for (int s : {-1, 1}) {
-      flip = s;
-      int flap = sleep ? 8
-                       : lroundf((happy ? 5.f : 3.f) * sinf(t * 5)) - pulse +
-                             s * motion.sway() - motion.flap();
-      int wing = hear || talk ? 12 : 15;
-      for (int i = 0; i < 20; ++i) {
-        int top = 13 - i / 2 + flap + (i > 16 ? (i - 16) * 2 : 0);
-        int bottom = 24 - i / 5 + flap - (i % 9 < 5 ? i % 9 : 9 - i % 9);
-        rect(wing + i, top, 1, bottom - top, ink);
-        if (i < 18) {
-          rect(wing + i, top + 2, 1, bottom - top - 4, ruby);
-          rect(wing + i, top + 2, 1, 3, red);
-          rect(wing + i, top + 2, 1, 1, coral);
-        }
-      }
-      rect(wing + 9, 13 + flap, 2, 7, red);
-      rect(wing + 11, 11 + flap, 2, 4, red);
-      bevel(wing + 13, 4 + flap, 5, 4, 1, apricot);
-    }
-    flip = 1;
-    curved(-16, 7, 32, 26, 13, ink);
-    curved(-14, 9, 28, 22, 11, red);
-    curved(-9, 12, 18, 19, 9, apricot);
-    for (int i = 0; i < 3; ++i)
-      bevel(-8 + i, 17 + 5 * i, 16 - 2 * i, 4, 1, honey);
-    for (int s : {-1, 1}) {
-      flip = s;
-      bevel(7, 27, 10, 8, 3, ink);
-      bevel(9, 28, 6, 5, 2, coral);
-      rect(9, 31, 2, 2, cream);
-      rect(12, 31, 2, 2, cream);
-      int wave = happy && s == -1 ? 3 : 0;
-      bevel(8, 14 + wave, 11, 11, 4, ink);
-      bevel(10, 15 + wave, 7, 8, 3, coral);
-      rect(11, 21 + wave, 4, 2, apricot);
-      // Ivory horns taper backward, away from the central flame.
-      for (int i = 0; i < 17; ++i) {
-        int x = 10 + i * i / 24, w = 13 - i / 2;
-        rect(x, -12 - i, w, 1, ink);
-        if (i < 15) {
-          rect(x + 2, -12 - i, w - 4, 1, apricot);
-          rect(x + 2, -12 - i, w - 6, 1, cream);
-        }
-      }
-      int perk = sleep ? 5 : hear ? -4 : 0;
-      for (int i = 0; i < 13; ++i) {
-        int y = -7 + perk - i / 2;
-        rect(19 + i, y, 1, 16 - i, ink);
-        if (i < 11) {
-          rect(19 + i, y + 2, 1, 12 - i, red);
-          rect(19 + i, y + 2, 1, 3, coral);
-        }
-      }
-    }
-    flip = 1;
-    int flicker = sleep ? 4 : lroundf(2 * sinf(t * 9)) - pulse;
-    bevel(-8, -21, 16, 12, 4, red);
-    bevel(-6, -24 + flicker, 12, 14, 4, orange);
-    bevel(-4, -27 + flicker, 6, 11, 2, orange);
-    rect(-2, -29 + flicker, 3, 5, honey);
-    bevel(-4, -22 + flicker, 8, 10, 3, honey);
-    rect(-1, -20 + flicker, 3, 5, cream);
-    curved(-24, -16, 48, 34, 14, ink);
-    curved(-22, -14, 44, 30, 12, red);
-    curved(-22, -14, 44, 25, 12, coral);
-    rect(-12, -13, 10, 2, apricot);
-    for (int s : {-1, 1}) {
-      flip = s;
-      bevel(14, -8, 4, 3, 1, apricot);
-      rect(17, -5, 2, 2, apricot);
-      bevel(6, -10, 7, 3, 1, honey);
-    }
-    flip = 1;
-    curved(-15, 3, 30, 16, 8, ink);
-    curved(-13, 2, 26, 15, 7, apricot);
-    curved(-13, 2, 26, 12, 6, honey);
-    rect(-5, 4, 2, 2, ruby);
-    rect(3, 4, 2, 2, ruby);
-  } else if (goblin) {
-    constexpr uint32_t jade = 0x287759, green = 0x77c948, apple = 0xb4ec5a,
-                       plum = 0x642961, berry = 0xb84572, peach = 0xffad70;
-    // Pip's boots, plum coat and little brass buckle.
-    for (int s : {-1, 1}) {
-      flip = s;
-      int foot = sleep ? 0 : lroundf(sinf(phase + s) * 2);
-      bevel(4, 26 + foot, 13, 11, 3, ink);
-      bevel(6, 28 + foot, 9, 6, 2, 0x924546);
-      rect(9, 29 + foot, 4, 2, peach);
-    }
-    flip = 1;
-    curved(-18, 6, 36, 26, 10, ink);
-    bevel(-15, 14, 30, 15, 4, plum);
-    rect(-15, 23, 30, 4, ink);
-    bevel(-4, 22, 8, 6, 1, gold);
-    rect(-2, 24, 4, 2, plum);
-    for (int s : {-1, 1}) {
-      flip = s;
-      int lift = hear ? -4 - pulse - nod : happy ? -6 : motion.sway() * s;
-      bevel(12, 17 + lift, 11, 12, 4, ink);
-      bevel(14, 18 + lift, 7, 8, 3, green);
-      rect(14, 19 + lift, 4, 3, apple);
-      // Long pointed ears flex at their roots. One gold hoop.
-      int sweep = (sleep  ? 8
-                   : hear ? -4 - pulse - nod
-                          : lroundf(sinf(phase + s))) +
-                  motion.sway() * s;
-      for (int i = 0; i < 23; ++i) {
-        int top = -7 - i / 2 + sweep * i / 22;
-        int h = 20 - i * 18 / 22;
-        rect(21 + i, top, 1, h, ink);
-        if (i < 20)
-          rect(21 + i, top + 2, 1, h - 4, green);
-        if (i < 15)
-          rect(21 + i, top + 5, 1, h - 9, 0xe78655);
-      }
-      if (s == 1) {
-        int y = -3 + sweep / 2;
-        bevel(29, y, 8, 10, 3, ink);
-        bevel(30, y + 1, 6, 8, 2, gold);
-        rect(32, y + 3, 2, 4, ink);
-        rect(30, y + 3, 2, 2, cream);
-      }
-    }
-    flip = 1;
-    curved(-27, -20, 54, 40, 16, ink);
-    curved(-25, -18, 50, 36, 15, jade);
-    curved(-24, -17, 48, 32, 14, green);
-    curved(-20, -13, 40, 25, 11, apple);
-    // A lopsided berry cap with a stitched patch.
-    bevel(-21, -27, 40, 14, 6, ink);
-    bevel(-9, -32, 30, 13, 5, ink);
-    bevel(9, -30, 16, 13, 4, ink);
-    bevel(-18, -25, 36, 10, 4, berry);
-    bevel(-7, -30, 25, 11, 4, berry);
-    bevel(11, -28, 12, 10, 3, plum);
-    rect(-3, -29, 10, 2, 0xff8391);
-    bevel(-25, -19, 50, 10, 4, ink);
-    bevel(-23, -17, 46, 6, 2, plum);
-    rect(-17, -17, 23, 2, berry);
-    bevel(-14, -19, 8, 9, 1, peach);
-    rect(-11, -18, 2, 7, berry);
-    rect(-13, -15, 6, 2, berry);
-    // Freckles, lifted eyebrow and a button nose.
-    for (int s : {-1, 1}) {
-      flip = s;
-      rect(15, 3, 2, 2, jade);
-      rect(18, 1, 2, 2, jade);
-      int brow = (think || hear) && s < 0 ? -9 : -7;
-      bevel(7, brow, 9, 3, 1, ink);
-    }
-    flip = 1;
-    bevel(-4, 0, 8, 5, 2, green);
-    rect(-2, 1, 3, 2, cream);
-    rect(-2, 4, 5, 1, jade);
-  } else {
-    constexpr uint32_t midnight = 0x322c65, iris = 0x5553a1, dusk = 0x7777d8,
-                       mist = 0xd4cdff;
-    // A long mantle, a scalloped bib and gold talons.
-    curved(-21, -4, 42, 39, 19, ink);
-    curved(-19, -2, 38, 35, 17, midnight);
-    curved(-15, 1, 30, 31, 15, iris);
-    curved(-13, 2, 26, 28, 13, dusk);
-    for (int s : {-1, 1}) {
-      flip = s;
-      bevel(3, 29, 11, 7, 3, ink);
-      bevel(5, 30, 3, 5, 1, orange);
-      bevel(9, 30, 3, 5, 1, gold);
-      bevel(2, 14, 9, 8, 3, mist);
-      rect(3, 21, 4, 2, violet);
-      rect(4, 24, 3, 1, mist);
-      rect(7, 23, 2, 1, mist);
-      int flap = sleep   ? 2
-                 : happy ? -8 + lroundf(3 * sinf(t * 10))
-                         : lroundf(1.5f * sinf(phase)) - pulse;
-      int fan = happy ? 5 : hear ? 3 : motion.flap();
-      if (!sleep)
-        flap += s * motion.sway() - motion.flap();
-      curved(13 + fan, 4 + flap, 13, 24, 6, ink);
-      curved(15 + fan, 5 + flap, 9, 21, 4, midnight);
-      curved(15 + fan, 6 + flap, 9, 14, 4, iris);
-      bevel(17 + fan, 19 + flap, 3, 5, 1, dusk);
-      bevel(21 + fan, 17 + flap, 2, 5, 1, violet);
-      sparkle(19 + fan, 15 + flap, 2, cream);
-      // Swept ear tufts with bright inner vanes.
-      int lift = sleep ? -6 : hear ? 4 : lroundf(sinf(phase + s));
-      for (int i = 0; i < 21; ++i) {
-        int y = -17 - i * (12 + lift) / 20;
-        int h = 26 - i;
-        rect(9 + i, y, 1, h, ink);
-        if (i < 19) {
-          rect(9 + i, y + 2, 1, h - 4, iris);
-          rect(9 + i, y + 2, 1, 2, violet);
-          rect(9 + i, y + 4, 1, (18 - i) / 2, dusk);
-        }
-      }
-    }
-    flip = 1;
-    curved(-29, -20, 58, 38, 18, ink);
-    curved(-27, -18, 54, 34, 16, iris);
-    curved(-25, -18, 50, 28, 14, dusk);
-    // A crescent on the forehead sits between the two facial discs.
-    curved(-5, -16, 10, 10, 5, gold);
-    curved(-2, -17, 8, 8, 4, dusk);
-    sparkle(6, -13, 1, cream);
-    for (int s : {-1, 1}) {
-      flip = s;
-      curved(-2, -10, 27, 26, 13, mist);
-      curved(-2, -10, 26, 24, 12, cream);
-      bevel(14, -11, 7, 4, 2, cream);
-      rect(20, -12, 3, 3, cream);
-      rect(22, -13, 2, 3, cream);
-    }
-    flip = 1;
-    bevel(-6, 7, 12, 10, 4, cream);
-    rect(-2, 16, 4, 3, cream);
-    sparkle(0, 24, 2, gold);
   }
 
-  // Keep the catchlights on the same side as the gaze moves.
+  // 2. Seated midnight body + subtle moonlight rim light on back/shoulders.
+  curved(-19, 8, 38, 28, 12, ink);
+  curved(-17, 10, 34, 24, 10, furDeep);
+  curved(-15, 11, 29, 21, 9, furMid);
+  // Soft chest ruff tuft.
+  curved(-9, 13, 18, 14, 6, furSoft);
+  rect(-4, 15, 8, 3, furRim);
+  rect(-2, 18, 4, 2, furRim);
+
+  // 3. Burgundy collar with brass crescent charm that glows warm when speaking/listening.
+  bevel(-13, 11, 26, 5, 1, ink);
+  rect(-12, 12, 24, 3, collar);
+  rect(-10, 12, 18, 1, collarHi);
+  // Brass crescent pendant.
+  const uint32_t charm = (hear || talk) ? amberGlow : gold;
+  bevel(-3, 14, 6, 6, 2, ink);
+  bevel(-2, 15, 4, 4, 1, charm);
+  rect(0, 15, 2, 2, (hear || talk) ? 0xffffff : amberDeep);
+
+  // 4. Sealed parchment letter tucked under Inkwell's neat front paws (signature Night Shift detail).
+  bevel(-16, 27, 32, 11, 2, ink);
+  rect(-15, 28, 30, 9, parchment);
+  rect(-15, 35, 30, 2, parchShade);
+  // Envelope fold lines.
+  for (int i = 0; i < 6; ++i) {
+    rect(-14 + i * 2, 29 + i / 2, 2, 1, parchShade);
+    rect(12 - i * 2, 29 + i / 2, 2, 1, parchShade);
+  }
+  // Crimson wax seal in center of letter.
+  bevel(-3, 30, 6, 6, 2, ink);
+  bevel(-2, 31, 4, 4, 1, waxRed);
+  rect(-1, 31, 2, 1, waxHi);
+
+  // Neat front paws resting on the top edge of the sealed letter.
+  for (int s : {-1, 1}) {
+    flip = s;
+    const bool wave = happy && s == 1;
+    int px = wave ? 17 : 9;
+    int py = wave ? 18 + lroundf(2.f * sinf(t * 14.f)) : 25;
+    bevel(px - 4, py, 9, 7, 3, ink);
+    bevel(px - 3, py + 1, 7, 5, 2, furMid);
+    rect(px - 2, py + 1, 5, 2, wave ? furRim : furSoft);
+    rect(px - 1, py + 4, 1, 2, ink);
+    rect(px + 1, py + 4, 1, 2, ink);
+  }
+  flip = 1;
+
+  // 5. Pointed tufted cat ears (smoothly scaled triangles for listening, dozing, and tilt).
+  const int headY = sleep ? 3 : hear ? -1 : 0;
+  for (int s : {-1, 1}) {
+    flip = s;
+    // Right ear (s==1) perks slightly extra when listening, just like Night Shift Study 03!
+    const int perk = sleep  ? -4
+                     : hear ? (s == 1 ? 3 + pulse : 1)
+                            : lroundf(sinf(phase + s * 0.7f)) + s * motion.sway();
+    const int earH = std::max(10, 15 + perk);
+    const int baseW = 15;
+    for (int i = 0; i < earH; ++i) {
+      int w = std::max(2, (baseW * (earH - i) + earH / 2) / earH);
+      int x = 10 + (i * 7) / earH;
+      int y = headY - 12 - i;
+      rect(x, y, w, 1, ink);
+      if (i < earH - 2 && w > 4) {
+        rect(x + 2, y, w - 4, 1, furDeep);
+        rect(x + 2, y, std::max(1, (w - 4) / 2), 1, furMid);
+        rect(x + w - 3, y, 1, 1, furRim);
+      }
+      if (i > 1 && i < earH - 5 && w > 7) {
+        rect(x + 3, y, w - 7, 1, i < 6 ? earWarm : earIn);
+      }
+    }
+    // Soft moonlight pixel right at the ear tip.
+    rect(10 + 7, headY - 12 - earH, 2, 1, furRim);
+  }
+  flip = 1;
+
+  // 6. Cat head silhouette + fluffy cheek ruffs + moonlight crown highlight.
+  curved(-24, headY - 17, 48, 31, 13, ink);
+  curved(-22, headY - 15, 44, 27, 11, furDeep);
+  curved(-21, headY - 15, 42, 24, 10, furMid);
+  // Moonlight crown & brow highlight.
+  curved(-16, headY - 14, 32, 7, 3, furSoft);
+  rect(-11, headY - 14, 14, 1, furRim);
+  rect(5, headY - 14, 4, 1, furRim);
+
+  // Fluffy cheek tufts + crisp pale whiskers.
+  for (int s : {-1, 1}) {
+    flip = s;
+    bevel(19, headY + 1, 7, 7, 2, ink);
+    bevel(19, headY + 2, 5, 5, 2, furMid);
+    rect(21, headY + 3, 2, 2, furSoft);
+    // Two delicate whiskers per cheek.
+    rect(24, headY + 3, 7, 1, 0x9aa4c4);
+    rect(24, headY + 6, 6, 1, 0x7680a4);
+  }
+  flip = 1;
+
+  // 7. Expressive face: amber-gold cat eyes with vertical slit pupils, pink nose, and subtle mouth.
   const int gaze = think           ? 2
                    : hear          ? 0
                    : motion.gaze() ? motion.gaze()
-                                   : lroundf(sinf(1.4f * t));
-  const int eyeY = (ember ? -3 : 1) - (think ? 2 : 0);
-  const bool owl = index == 3;
-  const uint32_t glow = hear     ? gold
-                        : goblin ? 0xffc445
-                        : ember  ? 0xffcb58
-                                 : aqua;
-  const bool blink = fmodf(t + index * .37f, 4.4f) < .15f;
+                                   : lroundf(1.3f * sinf(t * 1.4f));
+  const int faceY = headY - (think ? 2 : 0);
+  const bool blink = fmodf(t + 0.37f, 4.5f) < 0.14f;
+
   for (int s : {-1, 1}) {
-    int x = s * (owl ? 12 : 10);
-    int y = eyeY;
+    const int ex = s * 10;
+    const int ey = faceY - 1;
     if (sleep || (blink && !happy)) {
-      rect(x - 5, y, 3, 2, ink);
-      rect(x + 2, y, 3, 2, ink);
-      rect(x - 3, y + 2, 6, 2, ink);
+      // Relaxed curved closed cat eyelids.
+      rect(ex - 5, ey + 1, 3, 2, ink);
+      rect(ex + 2, ey + 1, 3, 2, ink);
+      rect(ex - 3, ey + 3, 6, 2, ink);
+      rect(ex - 2, ey + 2, 4, 1, furRim);
     } else if (happy) {
-      rect(x - 5, y, 2, 4, ink);
-      rect(x + 3, y, 2, 4, ink);
-      rect(x - 4, y - 2, 8, 2, ink);
-      rect(x - 2, y - 3, 4, 2, ink);
+      // Cozy content arched eyes (^ ^).
+      rect(ex - 5, ey + 1, 2, 3, amberGlow);
+      rect(ex + 3, ey + 1, 2, 3, amberGlow);
+      rect(ex - 4, ey - 1, 8, 2, amber);
+      rect(ex - 2, ey - 2, 4, 2, amberGlow);
     } else {
-      if (owl) {
-        curved(x - 9, y - 8, 18, 18, 9, ink);
-        curved(x - 8, y - 7, 16, 16, 8, hear ? orange : 0x7a64c2);
-        curved(x - 7, y - 6, 14, 14, 7, hear ? gold : violet);
-      }
-      x += gaze;
-      int w = owl ? 6 : 4;
-      int h = owl || hear ? 6 : 5;
-      curved(x - w, y - h + 1, 2 * w, 2 * h, w, ink);
-      bevel(x - 3, y + h - 3, 6, 3, 1,
-            hear    ? orange
-            : ember ? 0xbf5a3b
-                    : 0x238296);
-      rect(x - 2, y + h - 2, 4, 2, glow);
-      bevel(x - w + 1, y - h + 2, owl ? 4 : 3, owl ? 4 : 3, 1, 0xffffff);
-      rect(x + 1, y - 1, 2, 2, 0xffffff);
-    }
-    int cheek = s * (owl ? 18 : 16);
-    bevel(cheek - 3, (ember ? 3 : 8), 6, 3, 1, ember ? 0xed424e : 0xff9487);
-  }
-  const int mouth = talk ? lroundf(level * 6) : happy ? 4 : 0;
-  if (owl) {
-    // The lower beak follows the voice envelope.
-    bevel(-4, 5, 8, 6 + mouth, 3, ink);
-    bevel(-3, 7 + mouth, 6, 3, 1, orange);
-    rect(-1, 10 + mouth, 2, 1, orange);
-    bevel(-4, 4, 8, 4, 1, gold);
-    rect(-2, 7, 4, 2, orange);
-    rect(-1, 9, 2, 1, orange);
-  } else {
-    int y = ember ? 8 : 6;
-    if (mouth) {
-      curved(-5, y, 10, 2 + mouth, 1 + mouth / 2, ink);
-      if (mouth >= 3)
-        bevel(-3, y + mouth - 1, 6, 2, 1, 0xff797f);
-    } else if (think || sleep) {
-      rect(-2, y + 1, 4, 2, ink);
-    } else {
-      rect(-5, y, 2, 2, ink);
-      rect(3, y, 2, 2, ink);
-      rect(-3, y + 1, 6, 2, ink);
-    }
-    if (goblin && !sleep) {
-      for (int s : {-1, 1}) {
-        flip = s;
-        rect(5, y + 1, 4, 4, ink);
-        rect(6, y - 1, 2, 5, cream);
-        rect(5, y + 1, 4, 2, cream);
-      }
-      flip = 1;
-    }
-    if (ember && !think && !sleep) {
-      rect(-5, y + 1, 2, 3, 0xfffced);
-      rect(3, y + 1, 2, 3, 0xfffced);
+      const int eh = hear ? 11 : 10;
+      curved(ex - 6, ey - 5, 12, eh, 4, ink);
+      curved(ex - 5, ey - 4, 10, eh - 2, 3, amberDeep);
+      curved(ex - 4, ey - 4, 8, eh - 3, 3, amber);
+      rect(ex - 3, ey + eh - 7, 6, 2, amberGlow);
+      // Vertical cat slit pupil that leads gaze!
+      const int px = ex + gaze;
+      const int pw = hear ? 3 : 2;
+      rect(px - pw / 2, ey - 3, pw, eh - 4, ink);
+      // Crisp white specular catchlight.
+      rect(ex - 3 + gaze / 2, ey - 3, 2, 2, 0xffffff);
+      rect(ex + 2 + gaze / 2, ey + 1, 1, 1, 0xffffff);
     }
   }
 
+  // Little triangle nose + dainty cat ":3" / speaking mouth.
+  const int ny = faceY + 5;
+  rect(-2, ny, 4, 2, nosePink);
+  rect(-1, ny + 2, 2, 1, ink);
+  const int mouth = talk ? lroundf(level * 5.f) : 0;
+  if (mouth >= 2) {
+    curved(-3, ny + 3, 6, 2 + mouth, 2, ink);
+    bevel(-2, ny + 3 + mouth / 2, 4, 2, 1, 0xd86b7a);
+  } else if (sleep || think) {
+    rect(-2, ny + 3, 4, 1, furRim);
+  } else {
+    // Classic subtle cat smile.
+    rect(-4, ny + 3, 2, 1, furRim);
+    rect(-2, ny + 4, 2, 1, furRim);
+    rect(0, ny + 4, 2, 1, furRim);
+    rect(2, ny + 3, 2, 1, furRim);
+  }
+
+  // 8. State accents: golden audio bars, violet thinking pips, happy sparkles, sleep Zs.
   if (hear || talk) {
     for (int s : {-1, 1}) {
       flip = s;
       for (int i = 0; i < 3; ++i) {
-        int h = 1 + lroundf((.7f + .3f * sinf(t * 13 + i * 2)) *
-                            (i == 1 ? 9 : 6) * level);
-        rect((goblin ? 46 : 33) + 4 * i, -h, 2, h * 2, glow);
-        rect((goblin ? 46 : 33) + 4 * i, -h, 2, 1, cream);
+        int h = 1 + lroundf((0.65f + 0.35f * sinf(t * 13.f + i * 2.f)) *
+                            (i == 1 ? 8.f : 5.f) * level);
+        rect(34 + 4 * i, headY - h, 2, h * 2, amber);
+        rect(34 + 4 * i, headY - h, 2, 1, amberGlow);
       }
     }
     flip = 1;
   } else if (think) {
     for (int i = 0; i < 3; ++i) {
-      int y = -32 + lroundf(sinf(t * 8 - i));
-      int x = (goblin ? -34 : ember ? 34 : 0) - 8 + 6 * i;
-      bevel(x, y, 4, 4, 1, int(t * 5) % 3 == i ? cream : violet);
+      int y = headY - 33 + lroundf(sinf(t * 8.f - i));
+      int x = -8 + 6 * i;
+      bevel(x, y, 4, 4, 1, int(t * 5) % 3 == i ? amberGlow : violet);
     }
   } else if (happy) {
-    sparkle(-37, -9 + lroundf(2 * sinf(phase)), 3, gold);
-    sparkle(36, -14, 2, glow);
-    sparkle(40, -6, 1, cream);
+    sparkle(-36, headY - 10 + lroundf(2.f * sinf(phase)), 3, amberGlow);
+    sparkle(36, headY - 14, 2, gold);
+    sparkle(40, headY - 6, 1, cream);
   } else if (sleep) {
     for (int i = 0; i < 2; ++i) {
-      int x = 33 + 6 * i, y = -28 - i * 8 + lroundf(1.5f * sinf(phase + i));
+      int x = 32 + 6 * i, y = headY - 26 - i * 8 + lroundf(1.5f * sinf(phase + i));
       rect(x, y, 5, 1, violet);
       rect(x, y + 4, 5, 1, violet);
       for (int j = 1; j < 4; ++j)

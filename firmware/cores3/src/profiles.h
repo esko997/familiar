@@ -8,14 +8,8 @@ struct Profile {
 constexpr Profile profiles[] = {
     {"Orbit", "Heart", "af_heart", "Lessac", "piper_lessac",
      "Orbit here. All systems cozy."},
-    {"Moss", "Emma", "bf_emma", "Alba", "piper_alba",
-     "I'm Moss. Let's take the quiet path."},
-    {"Ember", "Puck", "am_puck", "Ryan", "piper_ryan",
-     "I'm Ember! What shall we invent today?"},
-    {"Vesper", "Fable", "bm_fable", "Alan", "piper_alan",
-     "Vesper here. The stars are out."},
-    {"Pip", "Fenrir", "am_fenrir", "Joe", "piper_joe",
-     "Pip the goblin, at your service! Got any snacks?"},
+    {"Inkwell", "Emma", "bf_emma", "Alba", "piper_alba",
+     "Inkwell here. What shall we look into?"},
 };
 constexpr size_t profileCount = sizeof profiles / sizeof profiles[0];
 

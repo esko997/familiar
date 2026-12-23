@@ -11,14 +11,8 @@ constexpr uint32_t ink = 0x0b1431, shade = 0x344366, cream = 0xffefd0,
 uint16_t rgb(uint32_t c) { return M5.Display.color565(c >> 16, c >> 8, c); }
 const uint32_t skies[][9] = {{0x152345, 0x19284f, 0x1d3059, 0x243966, 0x304475,
                               0x3e5283, 0x5a5890, 0x8b689a, 0xd48a99},
-                             {0x10263a, 0x123547, 0x164552, 0x165956, 0x29705b,
-                              0x3e8762, 0x77a66b, 0xa9c674, 0xf7d780},
-                             {0x251b42, 0x38204b, 0x50214b, 0x6b2547, 0x852e46,
-                              0xa33b45, 0xca5147, 0xe9754a, 0xffb155},
-                             {0x17143a, 0x22174c, 0x2a1e5b, 0x382561, 0x483974,
-                              0x574b90, 0x725997, 0x9974a7, 0xcca2bf},
-                             {0x211933, 0x362249, 0x513059, 0x754069, 0x9f526c,
-                              0xce6a64, 0xf99360, 0xffc075, 0xffe695}};
+                             {0x121024, 0x191532, 0x221b40, 0x2c224e, 0x382a5c,
+                              0x4a3568, 0x634474, 0x875c82, 0xb87e8e}};
 
 } // namespace
 const char *label(Mode mode) {
@@ -72,10 +66,8 @@ void Companion::scene(float t, uint8_t index) {
       rect(x, y, 1, 1, i % 3 == 0 ? 0xa5d8ef : 0x677eae);
   }
   bevel(16, 23, 11, 11, 4, 0xffe7b9);
-  if (index != 3) {
-    bevel(19, 21, 10, 10, 4, sky[1]);
-    rect(25, 25, 3, 4, sky[1]);
-  }
+  bevel(19, 21, 10, 10, 4, sky[1]);
+  rect(25, 25, 3, 4, sky[1]);
   ox = 0;
   for (int i = 0; i < 2; i++)
     for (int x = 0; x < 160; x++) {

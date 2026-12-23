@@ -101,7 +101,7 @@ class Listener {
         return false;
       count = 256 * head[0] + head[1];
     }
-    return count > 0 && count <= 8192;
+    return count > 0 && count <= 16384;
   }
   bool event(bool ended, String &finalText) {
     uint8_t kind;
@@ -187,9 +187,11 @@ public:
     while (!stopLatch.cancelled() && millis() - start < 1810000) {
       uint8_t kind;
       size_t count;
-      if (!header(kind, count, 64000))
+      if (!header(kind, count, 95000))
         return false;
       if (kind == 0x82) {
+        if (count > 8192)
+          return false;
         size_t offset = slots.offset() + buffer.pending;
         if (!buffer.append(count) || !read(sound + offset, count, 4000))
           return false;
@@ -207,7 +209,7 @@ public:
         }
         continue;
       }
-      if (buffer.remaining || count > 4096 || !read(jsonBuffer, count))
+      if (buffer.remaining || count > 16384 || !read(jsonBuffer, count))
         return false;
       if (jsonBuffer[0] == 'D' && count == 1 && !answer.isEmpty()) {
         Serial.printf("VOICE_DONE_MS %u bytes=%u\n",
@@ -216,12 +218,12 @@ public:
         sendUpdate(Mode::Answer, answer.c_str(), true);
         return true;
       }
-      StaticJsonDocument<512> meta;
+      DynamicJsonDocument meta(count + 512);
       if (count < 2 || deserializeJson(meta, jsonBuffer + 1, count - 1) ||
           !meta["text"].is<const char *>())
         return false;
       const char *text = meta["text"];
-      if (!*text || strlen(text) > 450)
+      if (!*text)
         return false;
       if (jsonBuffer[0] == 'A' && answer.isEmpty()) {
         const char *id = meta["conversation_id"];
@@ -236,9 +238,14 @@ public:
                                 : !strcmp(route, "agy")    ? 3
                                                            : 0);
         }
-        answer = text;
+        // Familiar 0.28+ streams full unclipped answers; bound the tiny LCD caption cleanly.
+        if (strlen(text) > 400) {
+          answer = String(text).substring(0, 397) + "...";
+        } else {
+          answer = text;
+        }
         sendUpdate(Mode::Answer, answer.c_str());
-      } else if (jsonBuffer[0] == 'L' &&
+      } else if (jsonBuffer[0] == 'L' && strlen(text) <= 450 &&
                  buffer.begin(meta["rate"] | 0U, meta["bytes"] | 0U,
                               96U * 1024U * 1024U)) {
         line = text;
