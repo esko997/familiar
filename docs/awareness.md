@@ -1,5 +1,10 @@
 # Picking up a conversation across devices
 
+The default workspace uses the original conversation router. The optional
+[Phase A tool harness](tool-harness.md) lets a trusted conversational model
+inspect selected evidence, combine read tools and choose a spoken answer.
+See its [disclosure rules](tool-harness.md#trust-and-disclosure) before enabling it.
+
 ## Decision record · 2026-12-22
 
 **Goal.** Ask Inkwell on the Fold what everybody is working on. Ask Orbit on the CoreS3 who needs you. Detour through public news, then return to a particular open question. Each work answer has a checkable source. A changed answer should change what the assistant says.
@@ -124,7 +129,7 @@ For a fixed list of peers with separate direct read credentials, set `hosts` and
 - Omit `learn_preferences` or set it to false to disable both learning and application. Omit `summarizer` for rules only. The optional classifier accepts a literal loopback, private IPv4 or IPv6 ULA address ending in `/v1` with no URL credentials, query or fragment. Use loopback or a protected private transport. HTTP is cleartext. Redirects, bearer credentials and ambient proxies are disabled. Treat that model and its logs as private.
 - Check `familiar status` for the effective `awareness` flag. Removing a device scope removes that client's access after a restart. Removing the connector stops collection and hides the workspace. Expiration continues when Familiar is running. Disabling the connector retains unexpired data and durable facts in SQLite. Use the review controls before disabling if the intent is deletion.
 
-## Conversation and review
+## Conversation and review with the default router
 
 | Ask Familiar | Evidence or effect |
 | --- | --- |
@@ -151,6 +156,7 @@ familiar awareness forget "$UPDATE_ID"
 
 | HTTP route | Behavior |
 | --- | --- |
+| `GET /v1/awareness/traces` | Owner only while the tool harness is active. Up to 32 in-memory attempts with timings, evidence counts and outcomes. |
 | `GET /v1/awareness` | Configured or discovered peer names in `coverage` (including unavailable peers), nullable `pilot_until`, up to 256 recently observed threads with last state, mode and retry flag, 256 dated updates, preferences, inbox and a nullable next cursor. Use `?before=<next>` for older updates. The last observed state alone cannot establish liveness. |
 | `PUT /v1/awareness/threads/{id}` | Require a current thread and a JSON object with `mode` set to `quiet`, `catch_up` or `notify`. Changing mode clears its pending notice. |
 | `POST /v1/awareness/inbox/{id}/ack` | Dismiss a shared silent notification using its watch ID. Clients with agent access may also use the existing watch list and acknowledgement route. |
@@ -162,7 +168,7 @@ The observer maintains thread identity across rounds using the peer, daemon inca
 
 One background task reads at most one session at a time. It checks for active capture, speech and conversation before a transcript read and again before summarizing. A model request already in flight can finish while a new interaction starts. It checks the session on each side of a transcript read and rejects late inference against a changed round or state. A working session needs a visible user boundary. The extraction window is at most 24 entries, four complete assistant messages and 12 eligible sentences. Only selected source sentences enter the ledger. Tool calls, user messages, reasoning, obvious secrets and code blocks are excluded. If the visible user request or an assistant message in the same turn contains a clear phrase such as “don’t save this” or “off the record”, the adapter withholds the entire report. This depends on the visible window and recognized wording. It cannot remove older entries or recognize every private detail an assistant might quote.
 
-The optional model labels each sentence as progress, a choice, a dependency or irrelevant. It cannot write new claims or call tools. Explicit evidence is required to store a decision or unresolved issue. A malformed or unavailable response falls back to rules, marks a retry and pauses model requests for 30 seconds. Other threads can still use rules. Busy agents are normally rechecked after 45 seconds, idle agents after 10 minutes and degraded results after 90 seconds. A state change makes a session eligible immediately. This is a bounded sample of work, so a fast intermediate turn can be missed.
+The optional background summarizer labels each sentence as progress, a choice, a dependency or irrelevant. It cannot write new claims or call tools. Explicit evidence is required to store a decision or unresolved issue. A malformed or unavailable response falls back to rules, marks a retry and pauses model requests for 30 seconds. Other threads can still use rules. Busy agents are normally rechecked after 45 seconds, idle agents after 10 minutes and degraded results after 90 seconds. A state change makes a session eligible immediately. This is a bounded sample of work, so a fast intermediate turn can be missed.
 
 | Record | Retention |
 | --- | --- |

@@ -17,7 +17,7 @@ use sqlx::SqlitePool;
 use std::{path::Path, time::Duration};
 use uuid::Uuid;
 
-pub(super) use dialogue::{read_only, resolve, respond};
+pub(super) use dialogue::{Response, evidence, read_only, resolve, respond};
 pub(super) use ledger::{acknowledge, dismiss, forget, inspect, notices, set_mode};
 pub(super) use preferences::style;
 
@@ -36,6 +36,9 @@ pub(super) struct Workspace {
     #[serde(default)]
     learn_preferences: bool,
     summarizer: Option<digest::Selector>,
+    // Opting into digest classification alone is not consent to share a
+    // collection of work facts with the conversational model.
+    pub(super) harness: Option<digest::Selector>,
 }
 
 fn hash(value: Value) -> String {
@@ -129,6 +132,9 @@ impl Workspace {
         if let Some(model) = &cfg.summarizer {
             model.validate()?;
         }
+        if let Some(model) = &cfg.harness {
+            model.validate()?;
+        }
         if let Some(until) = cfg.pilot_until {
             if until <= now() {
                 return Ok(None);
@@ -162,6 +168,10 @@ impl App {
             .as_ref()
             .and_then(|cfg| cfg.trial.as_ref())
             .unwrap_or(&self.db)
+    }
+    pub(super) fn tool_harness(&self, client: &Identity) -> bool {
+        self.workspace(client)
+            .is_some_and(|cfg| cfg.harness.is_some())
     }
     pub(super) fn workspace(&self, client: &Identity) -> Option<&Workspace> {
         self.awareness

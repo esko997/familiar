@@ -62,6 +62,7 @@ impl Client {
         let root = format!("{}/v1/awareness", self.base);
         let request = match operation {
             None => self.http.get(root),
+            Some(Traces) => self.http.get(format!("{root}/traces")),
             Some(Page { before }) => self.http.get(root).query(&[("before", before)]),
             Some(Mode { thread, mode }) => {
                 ensure!(

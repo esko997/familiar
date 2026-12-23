@@ -1,6 +1,8 @@
-//! Native calls describe one intent. All resolution, access checks, review,
-//! execution and replies about live state remain with the existing handlers.
+//! The initial catalog is scoped to this identity. The opt-in harness can
+//! compose private reads. Ordinary proposals still go to the review path.
 mod context;
+mod harness;
+pub(super) use harness::{Traces, traces};
 mod reply;
 mod tools;
 use super::{App, Failure, Identity, Result, Scope, actions, images, watch};
@@ -124,11 +126,20 @@ pub(super) async fn respond(
             .conversation_id
             .as_ref()
             .is_some_and(|id| app.actions.context.focus_id(&client.id, id).is_some());
-    let answer = tokio::time::timeout(
-        std::time::Duration::from_secs(app.upstream.config.timeout.min(20)),
-        catalog.decide(app, &history, &input.text),
-    )
-    .await;
+    let answer = if app.tool_harness(client) {
+        match harness::run(app, client, &input, &history, &catalog).await {
+            harness::Outcome::Direct(decision) => Ok(Ok(decision)),
+            harness::Outcome::Work(response) => {
+                return super::awareness::respond(app, client, input, response).await;
+            }
+        }
+    } else {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(app.upstream.config.timeout.min(20)),
+            catalog.decide(app, &history, &input.text),
+        )
+        .await
+    };
     let call = match answer {
         Ok(Ok(Decision::Answer(text))) => {
             if super::awareness::needs_evidence(app, client, &input.text) {

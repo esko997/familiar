@@ -1,3 +1,5 @@
+pub(in crate::server) mod evidence;
+mod requests;
 use super::intent::{self, Intent};
 use super::*;
 use crate::{Ask, Turn, observer::agent_api::Question, store};
@@ -13,6 +15,10 @@ struct Frame {
     selected: Option<usize>,
     asking: bool,
     evidence: String,
+    // A coarse subject category helps resolve follow-ups without retaining
+    // the spoken answer or sending prior names to the first model round.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    report_kind: Option<evidence::Kind>,
     // Retain only opaque identities for agents we have yet to describe.
     #[serde(default)]
     remaining: Vec<String>,
@@ -146,7 +152,7 @@ pub(in crate::server) struct Response {
     seen: Vec<String>,
 }
 impl Response {
-    fn plain(s: impl Into<String>) -> Self {
+    pub(in crate::server) fn plain(s: impl Into<String>) -> Self {
         Self {
             text: s.into(),
             frame: None,
@@ -398,6 +404,16 @@ pub(in crate::server) async fn resolve(
     }
     if let Some(answer) = preferences::handle(app, cfg, client, &input.text).await? {
         return Ok(Some(Response::plain(answer)));
+    }
+    if cfg.harness.is_some() {
+        // Explicit thread settings are writes and stay outside the model.
+        // All ordinary work questions go to the same native tool catalog.
+        if let Some(intent) = intent::setting(&input.text) {
+            return Ok(Some(
+                answer(app, client, cfg, Context::default(), intent).await?,
+            ));
+        }
+        return Ok(None);
     }
     let mut ctx = Context::load(app, cfg, input.conversation_id.as_deref(), previous).await?;
     // Keep the existing review path for clients that can actually answer.
@@ -1007,6 +1023,15 @@ async fn follow(app: &App, live: &Live, mut frame: Frame, detail: Detail) -> Res
         } else {
             "The original question is no longer there. There's a new one. Ask me to read the new question."
         };
+        // The tool harness has no override for a stale question. Announce
+        // the change now, then pin this replacement only for a later turn.
+        if app
+            .awareness
+            .as_ref()
+            .is_some_and(|cfg| cfg.harness.is_some())
+        {
+            frame.pins[index] = fresh;
+        }
         return Ok(Response::work(text, frame));
     }
     if row.questions.is_empty() {

@@ -348,6 +348,13 @@ pub(super) async fn recent_reports(
     Ok(rows.into_iter().collect())
 }
 
+// An on-demand read must honor tombstones from the private digest too.
+pub(super) async fn forgotten(db: &SqlitePool, key: &str, line: &str) -> Result<bool> {
+    let fingerprints = ["progress", "decision", "open"].map(|kind| hash(json!([key, kind, line])));
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_forgotten WHERE thread=? AND fingerprint IN (SELECT value FROM json_each(?)))")
+       .bind(key).bind(json!(fingerprints).to_string()).fetch_one(db).await?)
+}
+
 pub(super) async fn current(db: &SqlitePool, a: &Agent) -> Result<Option<(i64, String)>> {
     Ok(sqlx::query_as(
         "SELECT u.seen,u.body FROM work_updates u JOIN work_threads t

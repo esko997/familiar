@@ -12,6 +12,12 @@ working on?”, “Who needs me?” and “What was the question?” Review date
 reports and private preferences with `familiar awareness`. The workspace
 is off until configured.
 
+The optional [Phase A tool harness](docs/tool-harness.md) lets a trusted
+local conversational model choose several SIDE2 reads, compare the results
+and answer follow-ups. It requires a separate opt-in because the model
+receives screened work evidence. Check the last attempts on the owner client
+with `familiar awareness traces`.
+
 The [CoreS3 companion](firmware/cores3/README.md) is a standalone Wi-Fi client.
 Hold the touchscreen to speak, release to ask and tap once to stop a pending
 response or interrupt playback. Tilt the board to see the companion react.
@@ -53,8 +59,8 @@ Try asking in your own words.
   the display flickers after sleep?”
 * “Jot this down in a new Switchyard note titled Garden. Try amber lenses.”
 
-Familiar offers only the tools available to that caller. It can check
-Side2 and use the resulting labels in one follow-up tool call. A request
+Familiar offers only the tools available to that caller. The default
+conversational router can check Side2 and use the resulting labels in one follow-up tool call. A request
 like “Check who's running and notify me when the Orchid agents finish”
 produces one review for up to five matching rounds. Check the resolved
 destinations and full text before confirming. Spoken Side2 writes,
@@ -74,7 +80,7 @@ Only the client that made the proposal can change or approve it.
 Invalid or incomplete tool calls never run. The existing search planner
 separately checks public lookups using only the current question.
 
-**Privacy.** Enabling this sends the current utterance, including any
+**Default conversational privacy.** Enabling this sends the current utterance, including any
 names and dictated text, and up to four recent exchanges to the configured
 chat provider. A status follow-up can include prior user questions. The
 router can receive a bounded list of agent labels and states. It omits
@@ -82,6 +88,9 @@ agent replies, raw snapshots, terminal contents, private draft
 history, image jobs and connector credentials. User text can itself contain
 secrets. Keep those out of speech and chat. Local project commands, explicit
 well-formed notes, and some common status requests still bypass inference.
+When the [private tool harness](docs/tool-harness.md#trust-and-disclosure)
+is enabled, ordinary work questions go to the model for tool selection.
+Its private rounds can include screened statements from agents.
 
 **Voice timing.** On the live dialog socket, if neither a reply nor an
 opening sentence is ready after 1.1 seconds from the voice command, Familiar
@@ -327,6 +336,7 @@ python3 tests/replies.py target/release/familiar
 python3 tests/continuity.py target/release/familiar
 python3 tests/awareness.py target/release/familiar
 python3 tests/awareness_fleet.py target/release/familiar
+python3 tests/harness.py target/release/familiar
 ```
 
 For optional browser checks, install Playwright for Python and Chromium,

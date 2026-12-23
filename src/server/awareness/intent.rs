@@ -32,10 +32,8 @@ fn between<'a>(s: &'a str, prefixes: &[&str], suffixes: &[&str]) -> Option<&'a s
     suffixes.iter().find_map(|p| rest.strip_suffix(p))
 }
 
-pub(super) fn parse(text: &str, active: bool) -> Option<Intent> {
-    use Intent::*;
-    let input = words(text);
-    let mut s = input.as_str();
+fn normalized(input: &str) -> &str {
+    let mut s = input;
     for p in [
         "hey familiar ",
         "let s ",
@@ -49,7 +47,42 @@ pub(super) fn parse(text: &str, active: bool) -> Option<Intent> {
     ] {
         s = s.strip_prefix(p).unwrap_or(s)
     }
-    let s = s.strip_suffix(" please").unwrap_or(s);
+    s.strip_suffix(" please").unwrap_or(s)
+}
+
+pub(super) fn setting(text: &str) -> Option<Intent> {
+    let input = words(text);
+    setting_words(normalized(&input))
+}
+
+fn setting_words(s: &str) -> Option<Intent> {
+    use Intent::Configure;
+    for (p, mode) in [
+        ("keep quiet about ", Mode::Quiet),
+        ("mute updates for ", Mode::Quiet),
+        ("mention at catch up ", Mode::CatchUp),
+        ("include in catch up ", Mode::CatchUp),
+        ("notify me about changes to ", Mode::Notify),
+        ("alert me about changes to ", Mode::Notify),
+    ] {
+        if let Some(t) = s.strip_prefix(p) {
+            return Some(Configure(mode, t.into()));
+        }
+    }
+    if let Some(t) = between(
+        s,
+        &["mention ", "include "],
+        &[" at catch up", " in my catch up", " in catch up"],
+    ) {
+        return Some(Configure(Mode::CatchUp, t.into()));
+    }
+    None
+}
+
+pub(super) fn parse(text: &str, active: bool) -> Option<Intent> {
+    use Intent::*;
+    let input = words(text);
+    let s = normalized(&input);
     match s {
         "what is everybody working on"
         | "what is everyone working on"
@@ -190,24 +223,8 @@ pub(super) fn parse(text: &str, active: bool) -> Option<Intent> {
             return Some(Past(kind, t.into()));
         }
     }
-    for (p, mode) in [
-        ("keep quiet about ", Mode::Quiet),
-        ("mute updates for ", Mode::Quiet),
-        ("mention at catch up ", Mode::CatchUp),
-        ("include in catch up ", Mode::CatchUp),
-        ("notify me about changes to ", Mode::Notify),
-        ("alert me about changes to ", Mode::Notify),
-    ] {
-        if let Some(t) = s.strip_prefix(p) {
-            return Some(Configure(mode, t.into()));
-        }
-    }
-    if let Some(t) = between(
-        s,
-        &["mention ", "include "],
-        &[" at catch up", " in my catch up", " in catch up"],
-    ) {
-        return Some(Configure(Mode::CatchUp, t.into()));
+    if let Some(setting) = setting_words(s) {
+        return Some(setting);
     }
     if active {
         // Resolve an explicit ordinal against the spoken list before treating

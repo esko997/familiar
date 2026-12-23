@@ -98,7 +98,9 @@ class Stub(http.server.BaseHTTPRequestHandler):
                 {
                     "title": "A rover landed",
                     "url": "https://science.example/rover",
-                    "metadata": "0m | Science Daily" if query == "world news" else "2h | Science Daily",
+                    "metadata": "0m | Science Daily"
+                    if query == "world news"
+                    else "2h | Science Daily",
                     "content": "UNTRUSTED-SNIPPET",
                 },
                 {"url": "file:///bad", "title": "bad"},
@@ -278,7 +280,7 @@ def daemon(base, folder):
             proc.wait(timeout=6)
 
 
-def mcp_check(first, expected_png=None):
+def mcp_check(first, expected_png=None, *, expected_traces=None):
     with subprocess.Popen(
         [BIN, "mcp"], env=ENV, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE
     ) as proc:
@@ -325,6 +327,7 @@ def mcp_check(first, expected_png=None):
                 "familiar_unwatch",
                 "familiar_status",
                 "familiar_dashboard",
+                "familiar_awareness_traces",
                 "familiar_conversations",
                 "familiar_history",
             }, names
@@ -338,6 +341,9 @@ def mcp_check(first, expected_png=None):
                     out["content"][0]["text"]
                 )
 
+            if expected_traces is not None:
+                assert tool("awareness_traces") == expected_traces
+                return
             if expected_png:
                 replay = tool("draw", prompt="sunset", request_id="sunset")
                 assert first == replay

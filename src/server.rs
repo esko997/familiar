@@ -92,6 +92,7 @@ impl IntoResponse for Failure {
 
 struct App {
     awareness: Option<awareness::Workspace>,
+    traces: conversation::Traces,
     handbook: Option<handbook::Handbook>,
     library: Option<Arc<library::Library>>,
     access: Access,
@@ -155,6 +156,7 @@ async fn auth(
         "/v1/agents" | "/v1/agents/sessions" | "/v1/agents/attention" | "/v1/agents/briefing" => {
             client.can(Agents)
         }
+        "/v1/awareness/traces" => client.id == "owner" && app.tool_harness(&client),
         "/v1/awareness"
         | "/v1/awareness/threads/{id}"
         | "/v1/awareness/updates/{id}"
@@ -245,7 +247,7 @@ async fn status(State(app): State<Shared>, Extension(client): Extension<Identity
         voices.extend_from_slice(&piper.voices);
     }
     Json(
-        json!({"name":"Familiar","awareness":app.workspace(&client).is_some(),"awareness_pilot_until":app.workspace(&client).and_then(|a| a.pilot_until),"handbook":app.handbook.is_some() && client.can(Scope::Search),"library":app.library.is_some() && client.group()=="owner" && client.can(Scope::Memory),"questions":app.actions.questions.enabled() && client.can(Scope::Questions),"assistants":app.actions.assistants.as_ref().filter(|_|client.can(Scope::Assistants)).map(|api|api.names()).unwrap_or_default(),"conversational":c.conversational,"project_memory":client.can(Scope::Memory),"linked":app.access.partner(&client).is_some(),"shared_recent":app.access.companion(&client).is_some(),"existing_agents":app.actions.existing.is_some() && client.can(Scope::Dispatch),"workspace":app.actions.workspace.is_some() && client.can(Scope::Workspace),"dispatch":app.actions.dispatch.is_some() && client.can(Scope::Dispatch),"notes":app.actions.notes.is_some() && client.can(Scope::Notes),"image_generation":app.renderer.is_some() && client.can(Scope::Images),"voice_choices":voices,"live_captions":app.captions.is_some(),"voice_dialog":app.captions.is_some() && c.stt.is_some() && c.tts.is_some(),"quick_voice":app.upstream.quick.is_some(),"version":env!("CARGO_PKG_VERSION"),"model":c.model,
+        json!({"name":"Familiar","tool_harness":app.tool_harness(&client),"awareness":app.workspace(&client).is_some(),"awareness_pilot_until":app.workspace(&client).and_then(|a| a.pilot_until),"handbook":app.handbook.is_some() && client.can(Scope::Search),"library":app.library.is_some() && client.group()=="owner" && client.can(Scope::Memory),"questions":app.actions.questions.enabled() && client.can(Scope::Questions),"assistants":app.actions.assistants.as_ref().filter(|_|client.can(Scope::Assistants)).map(|api|api.names()).unwrap_or_default(),"conversational":c.conversational,"project_memory":client.can(Scope::Memory),"linked":app.access.partner(&client).is_some(),"shared_recent":app.access.companion(&client).is_some(),"existing_agents":app.actions.existing.is_some() && client.can(Scope::Dispatch),"workspace":app.actions.workspace.is_some() && client.can(Scope::Workspace),"dispatch":app.actions.dispatch.is_some() && client.can(Scope::Dispatch),"notes":app.actions.notes.is_some() && client.can(Scope::Notes),"image_generation":app.renderer.is_some() && client.can(Scope::Images),"voice_choices":voices,"live_captions":app.captions.is_some(),"voice_dialog":app.captions.is_some() && c.stt.is_some() && c.tts.is_some(),"quick_voice":app.upstream.quick.is_some(),"version":env!("CARGO_PKG_VERSION"),"model":c.model,
         "device":client.id!="owner","agents_read":client.can(Scope::Agents),"watches":client.can(Scope::Agents)&&app.watches.is_some(),"agent_sessions":client.can(Scope::Agents) && app.sessions().is_some(),
         "search_configured":client.can(Scope::Search) && app.upstream.search_url.is_some(),"timezone":c.timezone,
         "spoken_turns":c.tts.is_some(), "transcription_configured":c.stt.is_some(),"speech_configured":c.tts.is_some()}),
@@ -384,6 +386,11 @@ async fn handle_turn(
     if !explicit_image
         && app.actions.questions.enabled()
         && let Some(intent) = questions::parse(&input.text)
+        && (!app.tool_harness(client)
+            || matches!(
+                intent,
+                questions::Intent::Pick(_) | questions::Intent::Read(true)
+            ))
     {
         return questions::handle(app, client, input, intent).await;
     }
@@ -398,6 +405,7 @@ async fn handle_turn(
     }
     if !explicit_image
         && app.workspace(client).is_some()
+        && !app.tool_harness(client)
         && matches!(
             input
                 .text
@@ -522,6 +530,7 @@ async fn handle_turn(
         {
             None
         } else if agents
+            && !app.tool_harness(client)
             && let Some(answer) =
                 app.agents
                     .quick_answer(app.sessions().as_ref(), &input.text, &previous)
@@ -817,8 +826,15 @@ pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
         &config.database,
     )
     .await?;
+    if let Some(model) = awareness.as_ref().and_then(|cfg| cfg.harness.as_ref()) {
+        anyhow::ensure!(
+            model.matches(&config),
+            "the tool harness requires the explicitly trusted conversational URL and model"
+        );
+    }
     let app = Arc::new(App {
         awareness,
+        traces: conversation::Traces::default(),
         renderer,
         handbook: handbook::Handbook::open(config.connectors.as_deref())?,
         library: library::Library::open(config.connectors.as_deref())?.map(Arc::new),
@@ -856,6 +872,7 @@ pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
         .route("/v1/conversations/{id}", get(history))
         .route("/v1/recent", get(recent::list))
         .route("/v1/awareness", get(awareness::inspect))
+        .route("/v1/awareness/traces", get(conversation::traces))
         .route("/v1/awareness/inbox/{id}/ack", post(awareness::dismiss))
         .route(
             "/v1/awareness/threads/{id}",

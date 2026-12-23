@@ -131,6 +131,8 @@ enum Action {
 
 #[derive(Subcommand)]
 enum AwarenessCommand {
+    /// Recent tool decisions and timings without private content. Owner only.
+    Traces,
     /// Get the next page of saved updates using the previous page's next cursor.
     Page { before: String },
     /// Choose quiet, catch_up or notify for one exact thread ID.
