@@ -26,8 +26,10 @@ from typing import Callable, Optional
 class TurnSpec:
     prompt: str
     expect_tools: set[str] = field(default_factory=set)
+    expect_any_tool: set[str] = field(default_factory=set)
     forbid_tools: set[str] = field(default_factory=set)
     expect_zero_reads: bool = False
+    fresh_thread: bool = False
     check: Optional[Callable[[str, dict], Optional[str]]] = None
 
 
@@ -157,9 +159,46 @@ SCENARIOS: list[Scenario] = [
         turns=[
             TurnSpec(
                 prompt="Remind me from my notes what retro handhelds I have.",
-                expect_tools={"search_memory"},
+                expect_any_tool={"mcp_call", "search_memory"},
                 forbid_tools={"web_search"},
                 check=check_memory_handhelds,
+            )
+        ],
+    ),
+    Scenario(
+        id="dedicated_memory_roundtrip",
+        category="personal_memory",
+        turns=[
+            TurnSpec(
+                prompt="Remember that my test espresso ratio is 1 to 2.2 at 93 degrees Celsius.",
+                expect_tools={"remember_fact"},
+                forbid_tools={"web_search"},
+            ),
+            TurnSpec(
+                prompt="What is my test espresso ratio?",
+                fresh_thread=True,
+                forbid_tools={"web_search"},
+                check=lambda text, _t: (
+                    None
+                    if ("2.2" in text or "93" in text)
+                    else f"did not recall saved espresso ratio: {text[:120]}"
+                ),
+            ),
+            TurnSpec(
+                prompt="Forget my test espresso ratio.",
+                expect_tools={"forget_fact"},
+                forbid_tools={"web_search"},
+            ),
+        ],
+    ),
+    Scenario(
+        id="calendar_mcp_check",
+        category="calendar_mcp",
+        turns=[
+            TurnSpec(
+                prompt="What's on my calendar over the next 7 days?",
+                expect_tools={"mcp_call"},
+                forbid_tools={"web_search"},
             )
         ],
     ),
@@ -258,6 +297,8 @@ def main() -> int:
         cid = None
         for idx, spec in enumerate(sc.turns, start=1):
             total_turns += 1
+            if spec.fresh_thread:
+                cid = None
             cmd = ["ask", spec.prompt]
             if cid:
                 cmd = ["ask", "--conversation", cid, spec.prompt]
@@ -280,6 +321,8 @@ def main() -> int:
                     err = f"expected 0 reads, got {trace.get('reads')} ({used_tools})"
                 elif spec.expect_tools and not (spec.expect_tools <= tool_set):
                     err = f"missing expected tools {spec.expect_tools - tool_set} (used {used_tools})"
+                elif spec.expect_any_tool and not (spec.expect_any_tool & tool_set):
+                    err = f"expected at least one of {spec.expect_any_tool} (used {used_tools})"
                 elif spec.forbid_tools & tool_set:
                     err = f"used forbidden tools {spec.forbid_tools & tool_set}"
                 elif spec.check:

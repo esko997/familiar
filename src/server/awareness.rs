@@ -20,7 +20,7 @@ use uuid::Uuid;
 pub(super) use dialogue::{Response, evidence, read_only, resolve, respond};
 pub(super) use digest::Thinking;
 pub(super) use ledger::{
-    WorkingMemory, acknowledge, dismiss, forget, inspect, notices, set_mode,
+    WorkingMemory, acknowledge, dismiss, forget, inspect, notices, set_mode, spawn_compaction,
 };
 pub(super) use preferences::style;
 

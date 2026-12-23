@@ -206,9 +206,12 @@ pub(in crate::server) async fn respond(
         kind,
     )
     .await?;
-    if app.tool_harness(client) {
-        app.working_memory
-            .record(&turn.conversation_id, &user_text, &reply_text);
+    if app.tool_harness(client)
+        && let Some(job) =
+            app.working_memory
+                .record(&turn.conversation_id, &user_text, &reply_text)
+    {
+        spawn_compaction(app, job);
     }
     // Reading a work question does not select a pending answer on this device.
     app.actions

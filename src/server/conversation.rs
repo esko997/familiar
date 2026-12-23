@@ -115,6 +115,7 @@ pub(super) async fn respond(
     input: Ask,
     history: Vec<Value>,
     opening: Option<spoken::Opening>,
+    cues: Option<super::dialog::CueSender>,
 ) -> Result<Turn> {
     if let Some(call) = app.actions.context.continuation(&client.id, &input) {
         return update(app, client, input, call).await;
@@ -127,7 +128,7 @@ pub(super) async fn respond(
             .as_ref()
             .is_some_and(|id| app.actions.context.focus_id(&client.id, id).is_some());
     let answer = if app.tool_harness(client) {
-        match harness::run(app, client, &input, &history, &catalog, opening.clone()).await {
+        match harness::run(app, client, &input, &history, &catalog, opening.clone(), cues).await {
             harness::Outcome::Direct(decision) => Ok(Ok(decision)),
             harness::Outcome::Work(response) => {
                 return super::awareness::respond(app, client, input, response).await;
@@ -158,9 +159,12 @@ pub(super) async fn respond(
             let user_text = input.text.clone();
             let reply_text = text.clone();
             let turn = result(app, client, input, text, false, private).await?;
-            if app.tool_harness(client) {
-                app.working_memory
-                    .record(&turn.conversation_id, &user_text, &reply_text);
+            if app.tool_harness(client)
+                && let Some(job) =
+                    app.working_memory
+                        .record(&turn.conversation_id, &user_text, &reply_text)
+            {
+                super::awareness::spawn_compaction(app, job);
             }
             return Ok(turn);
         }

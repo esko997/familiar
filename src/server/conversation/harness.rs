@@ -17,7 +17,8 @@ use crate::{
             Response, Thinking,
             evidence::{Observation, Read, Session},
         },
-        library,
+        dialog::CueSender,
+        library, personal_memory,
     },
     spoken::Opening,
 };
@@ -72,6 +73,7 @@ pub(super) async fn run(
     history: &[Value],
     catalog: &Catalog,
     opening: Option<Opening>,
+    cues: Option<CueSender>,
 ) -> Outcome {
     let mut trace = Trace::begin(&app.traces);
     let budget = Duration::from_secs(app.upstream.config.timeout.max(60).min(90));
@@ -86,6 +88,7 @@ pub(super) async fn run(
             catalog,
             deadline,
             opening.as_ref(),
+            cues.as_ref(),
             &mut trace,
         ),
     )
@@ -114,6 +117,7 @@ pub(super) async fn run(
 
 async fn initial_messages(
     app: &App,
+    client: &Identity,
     input: &Ask,
     history: &[Value],
     catalog: &Catalog,
@@ -135,15 +139,36 @@ async fn initial_messages(
         system.push_str(" Recent context: ");
         system.push_str(&hint);
     }
+    // Lightweight (<1 ms) automatic pre-fetch of top relevant facts from
+    // Familiar's dedicated personal memory store so personal preferences and
+    // facts surface naturally without an extra tool round.
+    if client.can(Scope::Memory) {
+        let prefetched = personal_memory::prefetch(&app.db, &input.text, 4).await;
+        if !prefetched.is_empty() {
+            system.push_str(" Relevant personal memories (dedicated store):");
+            for entry in prefetched {
+                if entry.topic.is_empty() {
+                    system.push_str(&format!(" [{}] {}", entry.short_id, entry.body));
+                } else {
+                    system.push_str(&format!(
+                        " [{} {}] {}",
+                        entry.short_id, entry.topic, entry.body
+                    ));
+                }
+            }
+        }
+    }
+    let (rolling_summary, working) = if let Some(thread) = input.conversation_id.as_deref() {
+        app.working_memory.load_with_summary(thread, 10)
+    } else {
+        (None, vec![])
+    };
+    if let Some(summary) = rolling_summary {
+        system.push_str(" Earlier in this conversation: ");
+        system.push_str(&summary);
+    }
     let mut messages = vec![json!({"role": "system", "content": system})];
 
-    // Load real local working memory for this thread (includes both chat and
-    // private work exchanges). Fall back to non-private chat history when empty.
-    let working = if let Some(thread) = input.conversation_id.as_deref() {
-        app.working_memory.load(thread, 10)
-    } else {
-        vec![]
-    };
     if !working.is_empty() {
         for (user, assistant) in working {
             messages.push(json!({"role": "user", "content": user}));
@@ -168,6 +193,30 @@ async fn initial_messages(
     messages
 }
 
+fn batch_cue(app: &App, calls: &[Request]) -> &'static str {
+    for req in calls {
+        match &req.call {
+            Read::WebSearch { .. } => return "web",
+            Read::McpCall { server, .. } => {
+                if let Some(mcp) = &app.mcp_clients {
+                    return mcp.cue_for(server);
+                }
+                return "default";
+            }
+            Read::FleetOverview { .. }
+            | Read::InspectAgent { .. }
+            | Read::SearchWork { .. }
+            | Read::WorkSource {} => return "agents",
+            Read::SearchHandbook { .. } => return "handbook",
+            Read::SearchMemory { .. } => return "notes",
+            Read::RecallMemory { .. }
+            | Read::RememberFact { .. }
+            | Read::ForgetFact { .. } => return "memory",
+        }
+    }
+    "default"
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn execute(
     app: &App,
@@ -177,6 +226,7 @@ async fn execute(
     catalog: &Catalog,
     deadline: Instant,
     opening: Option<&Opening>,
+    cues: Option<&CueSender>,
     trace: &mut Trace<'_>,
 ) -> Result<(Outcome, Stop), Stop> {
     let cfg = app.workspace(client).ok_or(Stop::Expired)?;
@@ -186,18 +236,27 @@ async fn execute(
         .map(|h| h.thinking)
         .unwrap_or(Thinking::Off);
     let adaptive = thinking_mode == Thinking::Adaptive;
+    let mcp_tools = match &app.mcp_clients {
+        Some(mcp) => mcp.offered_tools(client).await,
+        None => vec![],
+    };
+    let has_notes_mcp = mcp_tools.iter().any(|t| t.server_id == "notes");
     let allow_handbook = app.handbook.is_some() && client.can(Scope::Search);
-    let allow_memory = library::allowed(app, client);
+    // Prefer the fast BM25 SilverBullet MCP bridge over legacy substring library.json when connected.
+    let allow_memory = library::allowed(app, client) && !has_notes_mcp;
+    let allow_personal_memory = client.can(Scope::Memory);
     let allow_web = client.can(Scope::Search)
         && app.upstream.search_url.is_some()
         && !crate::search::local_only(&input.text);
-    let mut session = Session::open(app, cfg, input)
+    let mut session = Session::open(app, client, cfg, input)
         .await
         .map_err(|_| Stop::Unavailable)?;
     let provider = provider::Provider::new(app, client)?;
-    let mut messages = initial_messages(app, input, history, catalog, &session, adaptive).await;
+    let mut messages =
+        initial_messages(app, client, input, history, catalog, &session, adaptive).await;
 
     let mut private = false;
+    let mut untrusted = false;
     let mut used_tools = false;
     let mut thinking_used = false;
     let mut focused_now = false;
@@ -238,8 +297,11 @@ async fn execute(
                     can_think,
                     allow_handbook,
                     allow_memory,
+                    allow_personal_memory,
                     allow_web,
                     private,
+                    untrusted,
+                    mcp_tools: &mcp_tools,
                 },
                 catalog,
             )
@@ -265,7 +327,7 @@ async fn execute(
         trace.model(start.elapsed(), use_focused);
         focused_now = false;
 
-        match protocol::step(&result, catalog, &offered, private, &mut ids) {
+        match protocol::step(&result, catalog, &offered, &mcp_tools, private, &mut ids) {
             Ok(Step::Speak(text)) => {
                 if !private
                     && !force_final
@@ -336,6 +398,9 @@ async fn execute(
                 trace.thinking_granted = true;
                 trace.thinking(think_stage, true, None);
                 focused_now = true;
+                if let Some(tx) = cues {
+                    let _ = tx.send("thinking");
+                }
                 let instruction = if private {
                     "Reconcile the verified evidence carefully, then give your clear spoken answer."
                 } else {
@@ -350,12 +415,26 @@ async fn execute(
             }
             Ok(Step::Reads(mut calls)) => {
                 used_tools = true;
-                // Only local private reads (SIDE2/SilverBullet/Handbook) raise the
-                // private egress wall that removes web_search and action drafts.
-                // Pure public web_search calls stay public so parallel/follow-up
+                // Only local private reads (SIDE2/SilverBullet/Handbook/MCP/Memory)
+                // raise the private egress wall that removes web_search and action
+                // drafts. Pure public web_search calls stay public so parallel/follow-up
                 // web searches work cleanly in the same turn.
                 if calls.iter().any(|c| !matches!(c.call, Read::WebSearch { .. })) {
                     private = true;
+                }
+                // Any external/untrusted content (SIDE2, web, MCP, Handbook, legacy library)
+                // removes personal memory write/delete tools so prompt injection cannot
+                // mutate Familiar's dedicated memory.
+                if calls.iter().any(|c| {
+                    !matches!(
+                        c.call,
+                        Read::RecallMemory { .. }
+                            | Read::RememberFact { .. }
+                            | Read::ForgetFact { .. }
+                            | Read::WorkSource {}
+                    )
+                }) {
+                    untrusted = true;
                 }
                 if !can_read || trace.reads >= protocol::READS {
                     force_final = true;
@@ -380,6 +459,9 @@ async fn execute(
                     }
                 }
                 if !novel.is_empty() {
+                    if let Some(tx) = cues {
+                        let _ = tx.send(batch_cue(app, &novel));
+                    }
                     read_batch(&mut session, &novel, trace, &mut messages).await?;
                 }
                 if !repeats.is_empty() {

@@ -68,3 +68,15 @@ CREATE TABLE IF NOT EXISTS daily_briefings (
     created INTEGER NOT NULL DEFAULT (unixepoch()),
     acknowledged INTEGER NOT NULL DEFAULT 0
 );
+
+-- Familiar's own dedicated personal memory store (separate from SilverBullet
+-- engineering notes and SIDE2 work digests).
+CREATE TABLE IF NOT EXISTS personal_memories (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL DEFAULT 'fact',
+    topic TEXT NOT NULL DEFAULT '',
+    body TEXT NOT NULL,
+    created INTEGER NOT NULL DEFAULT (unixepoch()),
+    updated INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX IF NOT EXISTS personal_memories_updated ON personal_memories(updated DESC);

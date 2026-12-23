@@ -1,6 +1,6 @@
 //! One authenticated socket per hold. Only a command following the final
 //! transcript starts a turn. Dropping the socket cancels outstanding work.
-use super::{App, Failure, Identity, Result, dashboard::Event, turn};
+use super::{App, Failure, Identity, Result, dashboard::Event, turn_with_cues};
 use crate::{Ask, spoken};
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt, stream::SplitSink};
@@ -11,27 +11,47 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-const ACK: &str = "One moment.";
 const ACK_DELAY: Duration = Duration::from_millis(1100);
+const CUE_DEBOUNCE: Duration = Duration::from_millis(220);
 
-// One fixed, neutral clip per installed voice. Never retain utterances.
-// A validated voice is drawn from the service's small, static allowlist.
+pub(super) type CueSender = tokio::sync::mpsc::UnboundedSender<&'static str>;
+
+pub(super) fn cue_phrase(key: &str) -> &'static str {
+    match key {
+        "web" => "Checking the web.",
+        "notes" => "Checking your notes.",
+        "calendar" => "Checking your calendar.",
+        "agents" => "Checking your agents.",
+        "handbook" => "Checking the handbook.",
+        "memory" => "Checking my memory.",
+        "thinking" => "Let me think that through.",
+        _ => "One moment.",
+    }
+}
+
+// Small, fixed set of cached neutral cue clips per installed voice. Never
+// retain user utterances; keys are drawn only from the static allowlist above.
 #[derive(Default)]
-pub(super) struct Acknowledgements(Mutex<HashMap<String, Arc<[u8]>>>);
+pub(super) struct Acknowledgements(Mutex<HashMap<(String, &'static str), Arc<[u8]>>>);
 
 impl Acknowledgements {
-    async fn clip(&self, app: &App, voice: &str) -> Option<Arc<[u8]>> {
-        if let Some(wav) = self.0.lock().unwrap().get(voice).cloned() {
-            return Some(wav);
+    async fn clip(&self, app: &App, voice: &str, cue_key: &str) -> Option<(&'static str, Arc<[u8]>)> {
+        let phrase = cue_phrase(cue_key);
+        let cache_key = (voice.to_owned(), phrase);
+        if let Some(wav) = self.0.lock().unwrap().get(&cache_key).cloned() {
+            return Some((phrase, wav));
         }
-        let wav = app.upstream.synthesize(ACK, Some(voice)).await.ok()?;
+        let wav = app.upstream.synthesize(phrase, Some(voice)).await.ok()?;
         let (rate, bytes) = pcm(&wav)?;
-        if bytes.len() > rate as usize * 4 || wav.len() > 256 * 1024 {
+        if bytes.len() > rate as usize * 5 || wav.len() > 256 * 1024 {
             return None;
         }
         let wav: Arc<[u8]> = wav.into();
-        self.0.lock().unwrap().insert(voice.into(), wav.clone());
-        Some(wav)
+        let mut map = self.0.lock().unwrap();
+        if map.len() < 128 {
+            map.insert(cache_key, wav.clone());
+        }
+        Some((phrase, wav))
     }
 }
 use tokio::time::timeout;
@@ -195,6 +215,7 @@ async fn reply(
         revise_id: cmd.revise_id,
     };
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (cue_tx, mut cue_rx) = tokio::sync::mpsc::unbounded_channel::<&'static str>();
     let (meta_tx, mut meta_rx) = tokio::sync::oneshot::channel::<String>();
     let mut playback = Playback {
         event,
@@ -209,23 +230,46 @@ async fn reply(
     };
     let streaming_playback = async {
         // Stream every finished sentence directly to TTS as the model writes it.
-        // Send the full answer metadata A{...} between L segments as soon as
-        // turn() completes so the client shows the text bubble immediately while
-        // remaining sentences keep streaming aloud.
-        let cue = async {
-            tokio::time::sleep(ACK_DELAY).await;
-            app.acks.clip(app, &cmd.voice).await
-        };
-        let first = tokio::select! {
-            biased;
-            line = rx.recv() => line,
-            clip = cue, if app.upstream.config.conversational => {
-                if let Some(wav) = clip {
-                    playback.play(ACK, &wav, true).await?;
+        // While waiting for the first sentence on tool-assisted turns, emit a
+        // concise, cached tool-aware cue (debounced so instant lookups don't
+        // chatter) or fall back to "One moment." after ACK_DELAY.
+        let wait_for_first = async {
+            let fallback = tokio::time::sleep(ACK_DELAY);
+            tokio::pin!(fallback);
+            let mut played_cue: Option<&'static str> = None;
+            loop {
+                tokio::select! {
+                    biased;
+                    line = rx.recv() => return Ok::<_, Failure>(line),
+                    Some(cue_key) = cue_rx.recv(), if app.upstream.config.conversational => {
+                        if played_cue == Some(cue_key) {
+                            continue;
+                        }
+                        // Brief debounce: if the real answer arrives almost immediately, skip the cue.
+                        let debounce = tokio::time::sleep(CUE_DEBOUNCE);
+                        tokio::pin!(debounce);
+                        tokio::select! {
+                            biased;
+                            line = rx.recv() => return Ok(line),
+                            _ = &mut debounce => {}
+                        }
+                        if played_cue.is_none() || cue_key == "thinking" {
+                            if let Some((phrase, wav)) = app.acks.clip(app, &cmd.voice, cue_key).await {
+                                playback.play(phrase, &wav, true).await?;
+                                played_cue = Some(cue_key);
+                            }
+                        }
+                    }
+                    _ = &mut fallback, if app.upstream.config.conversational && played_cue.is_none() => {
+                        if let Some((phrase, wav)) = app.acks.clip(app, &cmd.voice, "default").await {
+                            playback.play(phrase, &wav, true).await?;
+                            played_cue = Some("default");
+                        }
+                    }
                 }
-                rx.recv().await
             }
         };
+        let first = wait_for_first.await?;
         let mut played = Vec::new();
         let mut degraded = false;
         let mut sent_meta = false;
@@ -263,7 +307,7 @@ async fn reply(
         Ok::<_, Failure>((played, degraded, sent_meta))
     };
     let producer = async {
-        let answer = turn(app, client, ask, Some(tx)).await?;
+        let answer = turn_with_cues(app, client, ask, Some(tx), Some(cue_tx)).await?;
         let long = cmd.streaming;
         let text = if answer.verbatim && !long && answer.text.len() > 900 {
             "This reply needs a streaming device. Please update Familiar or ask for a summary."
@@ -351,5 +395,21 @@ mod tests {
         wav[22] = 1;
         wav.pop();
         assert!(pcm(&wav).is_none());
+    }
+
+    #[test]
+    fn tool_cue_phrases_are_clean_and_bounded() {
+        for (key, expected) in [
+            ("web", "Checking the web."),
+            ("notes", "Checking your notes."),
+            ("calendar", "Checking your calendar."),
+            ("agents", "Checking your agents."),
+            ("handbook", "Checking the handbook."),
+            ("memory", "Checking my memory."),
+            ("thinking", "Let me think that through."),
+            ("unknown", "One moment."),
+        ] {
+            assert_eq!(cue_phrase(key), expected);
+        }
     }
 }

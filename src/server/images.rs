@@ -135,7 +135,7 @@ pub(super) async fn create(
     if description(&ask.text).is_none() {
         return Err(Failure::BadInput);
     }
-    let turn = super::handle_turn(&app, &client, ask, None, true).await?;
+    let turn = super::handle_turn(&app, &client, ask, None, None, true).await?;
     Ok((StatusCode::ACCEPTED, Json(turn)))
 }
 

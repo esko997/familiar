@@ -96,6 +96,7 @@ impl Observation {
 
 pub(in crate::server) struct Session<'a> {
     app: &'a App,
+    client: &'a Identity,
     cfg: &'a Workspace,
     text: &'a str,
     ctx: Context,
@@ -126,9 +127,15 @@ impl Target<'_> {
 }
 
 impl<'a> Session<'a> {
-    pub async fn open(app: &'a App, cfg: &'a Workspace, ask: &'a Ask) -> Result<Self> {
+    pub async fn open(
+        app: &'a App,
+        client: &'a Identity,
+        cfg: &'a Workspace,
+        ask: &'a Ask,
+    ) -> Result<Self> {
         Ok(Self {
             app,
+            client,
             cfg,
             text: &ask.text,
             ctx: Context::load(app, cfg, ask.conversation_id.as_deref(), None).await?,
@@ -262,6 +269,10 @@ impl<'a> Session<'a> {
             | Read::WorkSource {}
             | Read::SearchHandbook { .. }
             | Read::SearchMemory { .. }
+            | Read::RememberFact { .. }
+            | Read::RecallMemory { .. }
+            | Read::ForgetFact { .. }
+            | Read::McpCall { .. }
             | Read::WebSearch { .. } => return,
             Read::SearchWork { target, .. } | Read::FleetOverview { target, .. } => target,
         };
@@ -332,6 +343,92 @@ impl<'a> Session<'a> {
                 out.reports = out.data["items"].as_array().map_or(0, Vec::len);
                 out.extra_why = Some(format!(
                     "I checked your personal SilverBullet memory on {}.",
+                    when(self.app, now())
+                ));
+                return Ok(out);
+            }
+            Read::RememberFact { fact, topic, kind } => {
+                if !self.client.can(Scope::Memory) {
+                    return Err(Failure::Forbidden);
+                }
+                let data = crate::server::personal_memory::remember(
+                    &self.app.db,
+                    fact,
+                    topic.as_deref(),
+                    kind.as_deref(),
+                )
+                .await?;
+                let state = if matches!(data["state"].as_str(), Some("saved" | "updated")) {
+                    "ok"
+                } else {
+                    "empty"
+                };
+                let mut out = Observation::empty(state);
+                out.data = data;
+                out.reports = usize::from(state == "ok");
+                out.extra_why = Some(format!(
+                    "I updated my dedicated personal memory on {}.",
+                    when(self.app, now())
+                ));
+                return Ok(out);
+            }
+            Read::RecallMemory {
+                query,
+                topic,
+                limit,
+            } => {
+                if !self.client.can(Scope::Memory) {
+                    return Err(Failure::Forbidden);
+                }
+                let data = crate::server::personal_memory::recall(
+                    &self.app.db,
+                    query.as_deref(),
+                    topic.as_deref(),
+                    *limit,
+                )
+                .await?;
+                let empty = data["state"] == "empty";
+                let mut out = Observation::empty(if empty { "empty" } else { "ok" });
+                out.data = data;
+                out.reports = out.data["items"].as_array().map_or(0, Vec::len);
+                out.extra_why = Some(format!(
+                    "I checked my dedicated personal memory on {}.",
+                    when(self.app, now())
+                ));
+                return Ok(out);
+            }
+            Read::ForgetFact { target } => {
+                if !self.client.can(Scope::Memory) {
+                    return Err(Failure::Forbidden);
+                }
+                let data = crate::server::personal_memory::forget(&self.app.db, target).await?;
+                let ok = data["state"] == "forgotten";
+                let mut out = Observation::empty(if ok { "ok" } else { "empty" });
+                out.data = data;
+                out.reports = usize::from(ok);
+                out.extra_why = Some(format!(
+                    "I updated my dedicated personal memory on {}.",
+                    when(self.app, now())
+                ));
+                return Ok(out);
+            }
+            Read::McpCall {
+                server,
+                tool,
+                arguments,
+            } => {
+                let Some(mcp) = &self.app.mcp_clients else {
+                    return Ok(Observation::empty("unavailable"));
+                };
+                let args: Value =
+                    serde_json::from_str(arguments).map_err(|_| Failure::BadInput)?;
+                let (data, label) = mcp.call(self.client, server, tool, args).await?;
+                let state = if data["state"] == "ok" { "ok" } else { "empty" };
+                let mut out = Observation::empty(state);
+                out.data = data;
+                out.reports = usize::from(state == "ok");
+                out.extra_why = Some(format!(
+                    "I checked {label} via MCP on {}.",
                     when(self.app, now())
                 ));
                 return Ok(out);

@@ -8,6 +8,8 @@ mod dialog;
 mod handbook;
 mod images;
 mod library;
+mod mcp_clients;
+mod personal_memory;
 mod questions;
 mod recent;
 mod watch;
@@ -96,6 +98,7 @@ struct App {
     traces: conversation::Traces,
     handbook: Option<handbook::Handbook>,
     library: Option<Arc<library::Library>>,
+    mcp_clients: Option<Arc<mcp_clients::McpClients>>,
     access: Access,
     actions: actions::Actions,
     activity: dashboard::Activity,
@@ -248,7 +251,7 @@ async fn status(State(app): State<Shared>, Extension(client): Extension<Identity
         voices.extend_from_slice(&piper.voices);
     }
     Json(
-        json!({"name":"Familiar","tool_harness":app.tool_harness(&client),"awareness":app.workspace(&client).is_some(),"awareness_pilot_until":app.workspace(&client).and_then(|a| a.pilot_until),"handbook":app.handbook.is_some() && client.can(Scope::Search),"library":library::allowed(&app, &client),"questions":app.actions.questions.enabled() && client.can(Scope::Questions),"assistants":app.actions.assistants.as_ref().filter(|_|client.can(Scope::Assistants)).map(|api|api.names()).unwrap_or_default(),"conversational":c.conversational,"project_memory":client.can(Scope::Memory),"linked":app.access.partner(&client).is_some(),"shared_recent":app.access.companion(&client).is_some(),"existing_agents":app.actions.existing.is_some() && client.can(Scope::Dispatch),"workspace":app.actions.workspace.is_some() && client.can(Scope::Workspace),"dispatch":app.actions.dispatch.is_some() && client.can(Scope::Dispatch),"notes":app.actions.notes.is_some() && client.can(Scope::Notes),"image_generation":app.renderer.is_some() && client.can(Scope::Images),"voice_choices":voices,"live_captions":app.captions.is_some(),"voice_dialog":app.captions.is_some() && c.stt.is_some() && c.tts.is_some(),"quick_voice":app.upstream.quick.is_some(),"version":env!("CARGO_PKG_VERSION"),"model":c.model,
+        json!({"name":"Familiar","tool_harness":app.tool_harness(&client),"awareness":app.workspace(&client).is_some(),"awareness_pilot_until":app.workspace(&client).and_then(|a| a.pilot_until),"handbook":app.handbook.is_some() && client.can(Scope::Search),"library":library::allowed(&app, &client),"personal_memory":client.can(Scope::Memory),"mcp_servers":app.mcp_clients.as_ref().map(|m| m.server_ids(&client)).unwrap_or_default(),"questions":app.actions.questions.enabled() && client.can(Scope::Questions),"assistants":app.actions.assistants.as_ref().filter(|_|client.can(Scope::Assistants)).map(|api|api.names()).unwrap_or_default(),"conversational":c.conversational,"project_memory":client.can(Scope::Memory),"linked":app.access.partner(&client).is_some(),"shared_recent":app.access.companion(&client).is_some(),"existing_agents":app.actions.existing.is_some() && client.can(Scope::Dispatch),"workspace":app.actions.workspace.is_some() && client.can(Scope::Workspace),"dispatch":app.actions.dispatch.is_some() && client.can(Scope::Dispatch),"notes":app.actions.notes.is_some() && client.can(Scope::Notes),"image_generation":app.renderer.is_some() && client.can(Scope::Images),"voice_choices":voices,"live_captions":app.captions.is_some(),"voice_dialog":app.captions.is_some() && c.stt.is_some() && c.tts.is_some(),"quick_voice":app.upstream.quick.is_some(),"version":env!("CARGO_PKG_VERSION"),"model":c.model,
         "device":client.id!="owner","agents_read":client.can(Scope::Agents),"watches":client.can(Scope::Agents)&&app.watches.is_some(),"agent_sessions":client.can(Scope::Agents) && app.sessions().is_some(),
         "search_configured":client.can(Scope::Search) && app.upstream.search_url.is_some(),"timezone":c.timezone,
         "spoken_turns":c.tts.is_some(), "transcription_configured":c.stt.is_some(),"speech_configured":c.tts.is_some()}),
@@ -340,13 +343,23 @@ async fn turn(
     input: Ask,
     opening: Option<spoken::Opening>,
 ) -> Result<Turn> {
-    handle_turn(app, client, input, opening, false).await
+    handle_turn(app, client, input, opening, None, false).await
+}
+async fn turn_with_cues(
+    app: &App,
+    client: &Identity,
+    input: Ask,
+    opening: Option<spoken::Opening>,
+    cues: Option<dialog::CueSender>,
+) -> Result<Turn> {
+    handle_turn(app, client, input, opening, cues, false).await
 }
 async fn handle_turn(
     app: &App,
     client: &Identity,
     input: Ask,
     opening: Option<spoken::Opening>,
+    cues: Option<dialog::CueSender>,
     explicit_image: bool,
 ) -> Result<Turn> {
     if input.text.trim().is_empty()
@@ -403,8 +416,8 @@ async fn handle_turn(
     }
     if !explicit_image
         && app.library.is_some()
+        && !app.tool_harness(client)
         && let Some((write, query)) = library::parse(&input.text)
-        && (write || !app.tool_harness(client))
     {
         return library::handle(app, client, input, write, query).await;
     }
@@ -526,7 +539,7 @@ async fn handle_turn(
                 )
             })
         {
-            return conversation::respond(app, client, input, history, opening).await;
+            return conversation::respond(app, client, input, history, opening, cues).await;
         }
         if crate::search::direct_spoken(&input.text)
             || (client.can(Scope::Search)
@@ -542,7 +555,7 @@ async fn handle_turn(
         {
             Some(answer)
         } else {
-            return conversation::respond(app, client, input, history, opening).await;
+            return conversation::respond(app, client, input, history, opening, cues).await;
         }
     } else {
         app.agents
@@ -844,6 +857,7 @@ pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
         renderer,
         handbook: handbook::Handbook::open(config.connectors.as_deref())?,
         library: library::Library::open(config.connectors.as_deref())?.map(Arc::new),
+        mcp_clients: mcp_clients::McpClients::open(config.connectors.as_deref())?.map(Arc::new),
         actions: actions::Actions::open(config.connectors.as_deref())?,
         access,
         activity: dashboard::Activity::new(),
@@ -868,6 +882,11 @@ pub async fn run(config: Serve, secret: String) -> anyhow::Result<()> {
     });
     awareness::start(&app).await?;
     library::drain(&app).await;
+    if let Some(mcp) = app.mcp_clients.clone() {
+        tokio::spawn(async move {
+            mcp.warm().await;
+        });
+    }
     briefing::start(&app, app.upstream.config.connectors.as_deref())?;
     let routes = Router::new()
         .route("/v1/audio/listen", get(listen))

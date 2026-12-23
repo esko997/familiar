@@ -64,6 +64,29 @@ pub(in crate::server) enum Read {
     SearchMemory {
         query: String,
     },
+    RememberFact {
+        fact: String,
+        #[serde(default)]
+        topic: Option<String>,
+        #[serde(default)]
+        kind: Option<String>,
+    },
+    RecallMemory {
+        #[serde(default)]
+        query: Option<String>,
+        #[serde(default)]
+        topic: Option<String>,
+        #[serde(default)]
+        limit: Option<usize>,
+    },
+    ForgetFact {
+        target: String,
+    },
+    McpCall {
+        server: String,
+        tool: String,
+        arguments: String,
+    },
     WebSearch {
         query: String,
         #[serde(default)]
@@ -82,6 +105,10 @@ impl Read {
             Self::WorkSource {} => "work_source",
             Self::SearchHandbook { .. } => "search_handbook",
             Self::SearchMemory { .. } => "search_memory",
+            Self::RememberFact { .. } => "remember_fact",
+            Self::RecallMemory { .. } => "recall_memory",
+            Self::ForgetFact { .. } => "forget_fact",
+            Self::McpCall { .. } => "mcp_call",
             Self::WebSearch { .. } => "web_search",
         }
     }
@@ -95,6 +122,10 @@ impl Read {
             Self::WorkSource {}
             | Self::SearchHandbook { .. }
             | Self::SearchMemory { .. }
+            | Self::RememberFact { .. }
+            | Self::RecallMemory { .. }
+            | Self::ForgetFact { .. }
+            | Self::McpCall { .. }
             | Self::WebSearch { .. } => None,
         }
     }
@@ -106,7 +137,11 @@ impl Read {
         match self {
             Self::WorkSource {} => "provenance",
             Self::SearchHandbook { .. } => "handbook",
-            Self::SearchMemory { .. } => "memory",
+            Self::SearchMemory { .. }
+            | Self::RememberFact { .. }
+            | Self::RecallMemory { .. }
+            | Self::ForgetFact { .. } => "memory",
+            Self::McpCall { .. } => "mcp",
             Self::WebSearch { .. } => "web",
             _ => match self.target() {
                 None | Some("fleet") => "group",
@@ -159,6 +194,10 @@ impl Read {
             Self::WorkSource {} => "provenance",
             Self::SearchHandbook { .. } => "handbook_lookup",
             Self::SearchMemory { .. } => "memory_lookup",
+            Self::RememberFact { .. } => "memory_save",
+            Self::RecallMemory { .. } => "memory_recall",
+            Self::ForgetFact { .. } => "memory_forget",
+            Self::McpCall { .. } => "mcp_read",
             Self::WebSearch { .. } => "web_search",
         }
     }

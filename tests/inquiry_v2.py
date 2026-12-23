@@ -344,6 +344,65 @@ def ws_dialog(token, speak_cmd):
     return events, audio_bytes
 
 
+class FakeMcp(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        auth = self.headers.get("Authorization", "")
+        if auth != "Bearer fake-mcp-token":
+            self.send_response(401)
+            self.end_headers()
+            return
+        n = int(self.headers.get("Content-Length", "0"))
+        req = json.loads(self.rfile.read(n))
+        method = req.get("method")
+        if method == "tools/list":
+            res = {
+                "tools": [
+                    {
+                        "name": "upcoming_events",
+                        "description": "List upcoming calendar events.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {"days": {"type": "integer"}},
+                            "additionalProperties": False,
+                        },
+                    },
+                    {
+                        "name": "hidden_admin_tool",
+                        "description": "Must never be exposed.",
+                        "inputSchema": {"type": "object", "properties": {}},
+                    },
+                ]
+            }
+        elif method == "tools/call":
+            params = req.get("params") or {}
+            if params.get("name") == "upcoming_events":
+                res = {
+                    "structuredContent": {
+                        "count": 1,
+                        "events": [
+                            {
+                                "summary": "Dentist appointment",
+                                "local_start": "2026-12-24T10:00:00-05:00",
+                            }
+                        ],
+                    },
+                    "isError": False,
+                }
+            else:
+                res = {"content": [{"type": "text", "text": "unknown"}], "isError": True}
+        else:
+            res = {}
+        body = json.dumps({"jsonrpc": "2.0", "id": req.get("id", 1), "result": res}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
 @contextlib.contextmanager
 def env_fixture(provider, *, thinking="adaptive"):
     os.environ["no_proxy"] = ENV["no_proxy"] = ENV["NO_PROXY"] = "127.0.0.1"
@@ -355,6 +414,7 @@ def env_fixture(provider, *, thinking="adaptive"):
         http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model) as chat,
         http.server.ThreadingHTTPServer(("127.0.0.1", 0), Chat) as public,
         http.server.ThreadingHTTPServer(("127.0.0.1", 0), Worker) as worker,
+        http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeMcp) as mcp_srv,
     ):
         root = Path(temp)
         chat.provider = provider
@@ -389,6 +449,25 @@ def env_fixture(provider, *, thinking="adaptive"):
                 }
             )
         )
+        (cfg / "fake-mcp.token").write_text("fake-mcp-token\n")
+        (cfg / "fake-mcp.token").chmod(0o600)
+        (cfg / "mcp.json").write_text(
+            json.dumps(
+                {
+                    "servers": [
+                        {
+                            "id": "calendar",
+                            "label": "Test Calendar",
+                            "url": f"http://127.0.0.1:{mcp_srv.server_port}/mcp",
+                            "token_file": "fake-mcp.token",
+                            "scope": "search",
+                            "cue": "calendar",
+                            "tools": ["upcoming_events"],
+                        }
+                    ]
+                }
+            )
+        )
         for name in ("replies", "prompts", "existing", "dispatch"):
             p = cfg / (name + ".json")
             if p.exists():
@@ -414,7 +493,7 @@ def env_fixture(provider, *, thinking="adaptive"):
                 {"host": h, "connected": True, "supported": True} for h in side.peers
             ]
         }
-        for srv in (side, chat, public, worker):
+        for srv in (side, chat, public, worker, mcp_srv):
             threading.Thread(target=srv.serve_forever, daemon=True).start()
 
         channels = {}
@@ -446,7 +525,7 @@ def env_fixture(provider, *, thinking="adaptive"):
                 )()
                 assert not side.writes, side.writes
         finally:
-            for srv in (side, chat, public, worker):
+            for srv in (side, chat, public, worker, mcp_srv):
                 srv.shutdown()
             if side.failure:
                 raise side.failure
@@ -663,6 +742,9 @@ def run_all():
             )
 
         def step_web_answer(body):
+            # Untrusted web search removes personal memory write tools so prompt injection cannot mutate memory
+            assert "remember_fact" not in tools(body)
+            assert "forget_fact" not in tools(body)
             res = [payload for _, payload in tool_results(body)]
             assert any(r.get("state") == "blocked" for r in res), res
             assert any(r.get("source") == "Live public web search" for r in res), res
@@ -672,8 +754,72 @@ def run_all():
         reply = f.ask("Hey, what's NVIDIA stock trading at right now?", fresh=True)
         assert "137" in reply and f.trace()["outcome"] == "synthesis"
 
+        # 11. Dedicated personal memory: remember_fact -> automatic pre-fetch on a fresh thread -> forget_fact
+        def step_remember(body):
+            assert {"remember_fact", "recall_memory", "forget_fact"} <= tools(body)
+            return batch(
+                call(
+                    "remember_fact",
+                    fact="User prefers pour-over coffee at a 1:16 ratio.",
+                    topic="coffee",
+                    kind="preference",
+                )
+            )
+
+        def step_remember_done(body):
+            res = tool_results(body)[-1][1]
+            assert res["state"] == "saved" and res["id"], res
+            return speak("Got it, I'll remember your 1:16 pour-over coffee ratio.")
+
+        script.plan(step_remember, step_remember_done)
+        reply = f.ask("Remember that I prefer pour-over coffee at a 1:16 ratio.", fresh=True)
+        assert "1:16" in reply
+
+        def step_prefetched(body):
+            sys_msg = body["messages"][0]["content"]
+            assert "1:16 ratio" in sys_msg, sys_msg
+            return speak("You prefer pour-over coffee at a 1 to 16 ratio.")
+
+        script.plan(step_prefetched)
+        reply = f.ask("What coffee ratio do I like?", fresh=True)
+        assert "1 to 16" in reply
+
+        def step_forget(body):
+            return batch(call("forget_fact", target="pour-over coffee"))
+
+        def step_forget_done(body):
+            res = tool_results(body)[-1][1]
+            assert res["state"] == "forgotten", res
+            return speak("I've removed your coffee ratio from my memory.")
+
+        script.plan(step_forget, step_forget_done)
+        reply = f.ask("Forget my coffee ratio.", fresh=True)
+        assert "removed" in reply
+
+        # 12. Read-only Streamable HTTP MCP client: allowlisted tool exposed, non-allowlisted hidden,
+        # and calling MCP raises private egress wall (removing web_search & remember_fact).
+        st = request("/v1/status", token=f.phone)
+        assert "calendar" in st["mcp_servers"] and st["personal_memory"], st
+
+        def step_mcp_call(body):
+            t = tools(body)
+            assert "mcp_calendar_upcoming_events" in t, t
+            assert "mcp_calendar_hidden_admin_tool" not in t, t
+            return batch(call("mcp_calendar_upcoming_events", days=7))
+
+        def step_mcp_answer(body):
+            t = tools(body)
+            assert "web_search" not in t and "remember_fact" not in t, t
+            res = tool_results(body)[-1][1]
+            assert res["state"] == "ok" and res["result"]["events"][0]["summary"] == "Dentist appointment", res
+            return speak("You have a dentist appointment tomorrow at 10 AM.")
+
+        script.plan(step_mcp_call, step_mcp_answer)
+        reply = f.ask("What's on my calendar this week?", fresh=True)
+        assert "dentist" in reply.lower()
+
         assert not script.steps
-    print("PASS Inquiry Harness v2 (native speech, SSE, composable tools, working memory, web_search, soft recovery, adaptive thinking, spoken streaming)")
+    print("PASS Inquiry Harness v2 (native speech, SSE, composable tools, working memory, dedicated memory + pre-fetch, MCP client, web_search, soft recovery, adaptive thinking, spoken streaming)")
 
 
 if __name__ == "__main__":

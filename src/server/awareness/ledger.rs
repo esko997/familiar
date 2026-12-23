@@ -767,59 +767,200 @@ fn clip(s: &str, max: usize) -> &str {
     }
 }
 
-/// Bounded in-memory conversational working memory for the personal inquiry
-/// harness. Keeps recent chat + work exchanges available to the local model
-/// without writing plaintext private transcripts into SQLite.
 #[derive(Default)]
+struct ThreadMemory {
+    summary: String,
+    updated: i64,
+    turns: std::collections::VecDeque<(i64, String, String)>,
+}
+
+pub(in crate::server) struct CompactionJob {
+    pub thread_id: String,
+    pub prior_summary: String,
+    pub evicted: Vec<(String, String)>,
+}
+
+fn compact_fallback(prior: &str, evicted: &[(String, String)]) -> String {
+    let mut parts = Vec::new();
+    if !prior.trim().is_empty() {
+        parts.push(prior.trim().to_owned());
+    }
+    for (u, a) in evicted {
+        let u_short = clip(u, 120);
+        let a_short = clip(a, 160);
+        parts.push(format!("User asked: {u_short} -> Familiar answered: {a_short}"));
+    }
+    let joined = parts.join(" | ");
+    const MAX_SUMMARY: usize = 1200;
+    if joined.len() <= MAX_SUMMARY {
+        joined
+    } else {
+        // Keep the newest end of the rolling summary.
+        let start = joined.len() - MAX_SUMMARY;
+        let boundary = (start..joined.len())
+            .find(|&i| joined.is_char_boundary(i))
+            .unwrap_or(joined.len());
+        format!("...{}", joined[boundary..].trim_start())
+    }
+}
+
+/// Bounded in-memory conversational working memory with rolling summary
+/// compaction for the personal inquiry harness. Keeps recent chat + work
+/// exchanges available to the local model without writing plaintext private
+/// transcripts into SQLite.
+#[derive(Default, Clone)]
 pub(in crate::server) struct WorkingMemory(
-    std::sync::Mutex<std::collections::HashMap<String, std::collections::VecDeque<(i64, String, String)>>>,
+    std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, ThreadMemory>>>,
 );
 
 impl WorkingMemory {
-    pub(in crate::server) fn record(&self, thread_id: &str, user_text: &str, assistant_text: &str) {
+    pub(in crate::server) fn record(
+        &self,
+        thread_id: &str,
+        user_text: &str,
+        assistant_text: &str,
+    ) -> Option<CompactionJob> {
         let user = clip(user_text, 2000);
         let assistant = clip(assistant_text, 2000);
         if user.is_empty() || assistant.is_empty() {
-            return;
+            return None;
         }
-        let cutoff = now() - 86_400;
+        let ts_now = now();
+        let cutoff = ts_now - 86_400;
         let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        map.retain(|_, q| {
-            while q.front().is_some_and(|(ts, _, _)| *ts < cutoff) {
-                q.pop_front();
+        map.retain(|_, tm| {
+            while tm.turns.front().is_some_and(|(ts, _, _)| *ts < cutoff) {
+                tm.turns.pop_front();
             }
-            !q.is_empty()
+            !tm.turns.is_empty() || tm.updated >= cutoff
         });
         if !map.contains_key(thread_id) && map.len() >= 64 {
             if let Some(oldest) = map
                 .iter()
-                .min_by_key(|(_, q)| q.back().map_or(0, |(ts, _, _)| *ts))
+                .min_by_key(|(_, tm)| tm.updated)
                 .map(|(k, _)| k.clone())
             {
                 map.remove(&oldest);
             }
         }
-        let q = map.entry(thread_id.to_owned()).or_default();
-        q.push_back((now(), user.to_owned(), assistant.to_owned()));
-        while q.len() > 12 {
-            q.pop_front();
+        let tm = map.entry(thread_id.to_owned()).or_default();
+        tm.updated = ts_now;
+        tm.turns
+            .push_back((ts_now, user.to_owned(), assistant.to_owned()));
+
+        let total_chars: usize = tm.turns.iter().map(|(_, u, a)| u.len() + a.len()).sum();
+        let should_compact = tm.turns.len() > 12 || (tm.turns.len() > 6 && total_chars > 16_384);
+        if should_compact {
+            let pop_n = (tm.turns.len().saturating_sub(8)).clamp(1, 4);
+            let mut evicted = Vec::with_capacity(pop_n);
+            for _ in 0..pop_n {
+                if let Some((_, u, a)) = tm.turns.pop_front() {
+                    evicted.push((u, a));
+                }
+            }
+            let prior = tm.summary.clone();
+            tm.summary = compact_fallback(&prior, &evicted);
+            return Some(CompactionJob {
+                thread_id: thread_id.to_owned(),
+                prior_summary: prior,
+                evicted,
+            });
+        }
+        None
+    }
+
+    pub(in crate::server) fn set_summary(&self, thread_id: &str, summary: String) {
+        let clean = clip(summary.trim(), 1200);
+        if clean.is_empty() {
+            return;
+        }
+        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(tm) = map.get_mut(thread_id) {
+            tm.summary = clean.to_owned();
         }
     }
 
-    pub(in crate::server) fn load(&self, thread_id: &str, limit: usize) -> Vec<(String, String)> {
+    pub(in crate::server) fn load_with_summary(
+        &self,
+        thread_id: &str,
+        limit: usize,
+    ) -> (Option<String>, Vec<(String, String)>) {
         let cutoff = now() - 86_400;
         let map = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(q) = map.get(thread_id) else {
-            return vec![];
+        let Some(tm) = map.get(thread_id) else {
+            return (None, vec![]);
         };
-        let valid: Vec<(String, String)> = q
+        let valid: Vec<(String, String)> = tm
+            .turns
             .iter()
             .filter(|(ts, _, _)| *ts >= cutoff)
             .map(|(_, u, a)| (u.clone(), a.clone()))
             .collect();
         let skip = valid.len().saturating_sub(limit);
-        valid.into_iter().skip(skip).collect()
+        let summary = (!tm.summary.is_empty() && tm.updated >= cutoff).then(|| tm.summary.clone());
+        (summary, valid.into_iter().skip(skip).collect())
     }
+}
+
+pub(in crate::server) fn spawn_compaction(app: &App, job: CompactionJob) {
+    // Only spawn an async LLM compaction pass if the conversational model is configured.
+    let client = app.upstream.client.clone();
+    let url = format!(
+        "{}/chat/completions",
+        app.upstream.config.llm.trim_end_matches('/')
+    );
+    let model = app.upstream.config.model.clone();
+    let mut prompt = String::from(
+        "Condense the earlier conversation into 2 to 4 concise factual sentences preserving key topics, names, numbers, and decisions. Plain text only, no bullet lists.\n",
+    );
+    if !job.prior_summary.is_empty() {
+        prompt.push_str("Previous summary: ");
+        prompt.push_str(&job.prior_summary);
+        prompt.push('\n');
+    }
+    prompt.push_str("Newly archived exchanges:\n");
+    for (u, a) in &job.evicted {
+        prompt.push_str("User: ");
+        prompt.push_str(&clip(u, 400));
+        prompt.push_str("\nFamiliar: ");
+        prompt.push_str(&clip(a, 500));
+        prompt.push('\n');
+    }
+    let body = json!({
+        "model": model,
+        "temperature": 0.1,
+        "max_tokens": 220,
+        "reasoning_effort": "none",
+        "messages": [
+            {"role": "system", "content": "You summarize earlier voice conversation turns into a brief, accurate rolling summary."},
+            {"role": "user", "content": prompt}
+        ]
+    });
+    let wm = app.working_memory.clone();
+    let thread_id = job.thread_id;
+    tokio::spawn(async move {
+        let Ok(resp) = tokio::time::timeout(
+            Duration::from_secs(12),
+            client.post(&url).json(&body).send(),
+        )
+        .await
+        else {
+            return;
+        };
+        let Ok(resp) = resp else { return };
+        if !resp.status().is_success() {
+            return;
+        }
+        let Ok(val) = resp.json::<Value>().await else {
+            return;
+        };
+        if let Some(raw) = val["choices"][0]["message"]["content"].as_str() {
+            let cleaned = crate::spoken::clean(raw);
+            if !cleaned.is_empty() && cleaned.len() <= 1200 {
+                wm.set_summary(&thread_id, cleaned);
+            }
+        }
+    });
 }
 
 #[cfg(test)]
@@ -1092,5 +1233,37 @@ mod tests {
         assert!(current(&db, &a).await.unwrap().is_some());
         a.identity.daemon_id.push_str("/reset");
         assert_ne!(thread(&old), thread(&a));
+    }
+
+    #[test]
+    fn working_memory_rolls_older_turns_into_bounded_summary() {
+        let wm = WorkingMemory::default();
+        let mut compacted = 0usize;
+        for i in 1..=15 {
+            if wm
+                .record(
+                    "thread-1",
+                    &format!("Question number {i} about topic-{i}"),
+                    &format!("Answer number {i} covering detail-{i}"),
+                )
+                .is_some()
+            {
+                compacted += 1;
+            }
+        }
+        assert!(compacted >= 1);
+        let (summary, recent) = wm.load_with_summary("thread-1", 10);
+        let summary = summary.expect("expected rolling summary after 15 turns");
+        assert!(summary.contains("topic-1"));
+        assert!(summary.len() <= 1200);
+        assert!(recent.len() <= 10);
+        assert!(recent.last().unwrap().0.contains("topic-15"));
+
+        wm.set_summary("thread-1", "Earlier we covered topics 1 through 4.".into());
+        let (updated, _) = wm.load_with_summary("thread-1", 10);
+        assert_eq!(
+            updated.as_deref(),
+            Some("Earlier we covered topics 1 through 4.")
+        );
     }
 }
