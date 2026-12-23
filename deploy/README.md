@@ -85,7 +85,9 @@ the existing private database. Keep a copy of the registry before adding
 a version earlier than 0.11.0.
 
 The template ID is `familiar`. Each deployed instance needs a different ID.
-Revision 40 uses Familiar 0.27.0 with fleet-scale keyword history search,
+Revision 41 uses Familiar 0.27.1, fixing non-streaming voice delivery of longer
+synthesized work summaries and up to 900-byte verbatim prompts. Revision 40
+used Familiar 0.27.0 with fleet-scale keyword history search,
 saved-history counts, multi-subject hints, named offline host coverage, and
 actionable activity ambiguity (`docs/tool-harness.md`). Revision 39 used
 Familiar 0.26.0 with the opt-in model-directed SIDE2 tool harness and bounded

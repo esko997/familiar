@@ -232,10 +232,11 @@ async fn reply(
     if long {
         playback.remaining = 96 * 1024 * 1024 - 256 * 1024;
     }
-    let text = if answer.verbatim && !long && answer.text.len() > 450 {
+    let text = if answer.verbatim && !long && answer.text.len() > 900 {
         "This reply needs a streaming device. Please update Familiar or ask for a summary.".into()
     } else if answer.verbatim {
-        answer.text[..answer.text.floor_char_boundary(450)].to_owned()
+        let cap = if long { 450 } else { 900 };
+        answer.text[..answer.text.floor_char_boundary(cap)].to_owned()
     } else {
         spoken::passage(&answer.text)
     };
@@ -265,7 +266,7 @@ async fn reply(
         None => &text,
     };
     while !rest.is_empty() {
-        let cut = if long {
+        let cut = if long || (answer.verbatim && rest.len() > 220) {
             spoken::segment(rest)
         } else {
             spoken::split(rest)

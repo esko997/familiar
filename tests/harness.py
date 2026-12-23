@@ -595,6 +595,27 @@ def channels(f, script):
     assert json.loads(packet[4 : 4 + n])["text"] == "Sound is waiting for you."
     assert packet[4 + n :].startswith(b"RIFF")
     assert Stub.lines[before:] == ["Sound is waiting for you."]
+
+    # A >450-byte synthesized finish_work summary must still speak cleanly on
+    # non-streaming voice clients instead of triggering the streaming-device error.
+    long_summary = (
+        "Sound is waiting for your input on the recording choice. "
+        + "Maps and Trails are both testing offline directions across separate routes. " * 7
+    )
+    assert len(long_summary) > 500
+    script.plan(
+        batch(call("list_agents")),
+        lambda body: finish(long_summary, by_name(results(body)[0][1])["Sound"]["id"]),
+    )
+    long_packet = request(
+        "/v1/turns/spoken?voice=am_fenrir",
+        {"text": "Give me the full fleet summary."},
+        token=f.speaker,
+    )
+    ln = int.from_bytes(long_packet[:4], "little")
+    spoken_text = json.loads(long_packet[4 : 4 + ln])["text"]
+    assert "Sound is waiting" in spoken_text and "streaming" not in spoken_text.lower(), spoken_text
+    assert long_packet[4 + ln :].startswith(b"RIFF")
     count = f.trace()
 
     def unrelated(body):

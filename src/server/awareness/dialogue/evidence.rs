@@ -897,6 +897,6 @@ impl<'a> Session<'a> {
             text.push_str(" I couldn't verify all the requested information.");
         }
         frame.evidence = evidence.join(" ");
-        Some(Response::work(text, frame))
+        Some(Response::summary(text, frame))
     }
 }

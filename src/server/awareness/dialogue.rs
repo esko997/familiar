@@ -155,6 +155,7 @@ pub(in crate::server) struct Response {
     text: String,
     frame: Option<Frame>,
     seen: Vec<String>,
+    verbatim: bool,
 }
 impl Response {
     pub(in crate::server) fn plain(s: impl Into<String>) -> Self {
@@ -162,6 +163,15 @@ impl Response {
             text: s.into(),
             frame: None,
             seen: vec![],
+            verbatim: false,
+        }
+    }
+    fn summary(s: impl Into<String>, frame: Frame) -> Self {
+        Self {
+            text: s.into(),
+            frame: Some(frame),
+            seen: vec![],
+            verbatim: false,
         }
     }
     fn work(s: impl Into<String>, frame: Frame) -> Self {
@@ -169,6 +179,7 @@ impl Response {
             text: s.into(),
             frame: Some(frame),
             seen: vec![],
+            verbatim: true,
         }
     }
 }
@@ -197,7 +208,10 @@ pub(in crate::server) async fn respond(
     app.actions
         .context
         .show(&client.id, &turn.conversation_id, None);
-    turn.verbatim = true;
+    // Only exact verbatim reads (e.g. open prompts and source attribution)
+    // require verbatim voice delivery. Synthesized summaries use normal
+    // spoken delivery so non-streaming clients never trip the streaming guard.
+    turn.verbatim = answer.verbatim;
     Ok(turn)
 }
 

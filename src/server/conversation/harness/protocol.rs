@@ -70,7 +70,7 @@ fn finish_work_tool(sources: &[&str]) -> Value {
     }
     function(
         "finish_work",
-        "Final response. Cite the IDs for every subject in order of mention. Use unique IDs from the supplied evidence. Use [] only for no results. Answer in one to three short spoken sentences. Call alone.",
+        "Final response. Cite the IDs for every subject in order of mention. Use unique IDs from the supplied evidence. Use [] only for no results. Answer in one to three short spoken sentences (roughly 55 words max); for large fleets, group related work or highlight the top items and offer to read more. Call alone.",
         json!({
             "sources": {
                 "type": "array",
