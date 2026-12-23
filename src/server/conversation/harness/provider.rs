@@ -29,7 +29,8 @@ impl<'a> Provider<'a> {
         &self,
         messages: &[Value],
         offered: &[Value],
-        last: bool,
+        single_call: bool,
+        focused: bool,
     ) -> Result<Value, Stop> {
         let provider = &self.app.upstream.config;
         let model = self
@@ -38,8 +39,12 @@ impl<'a> Provider<'a> {
             .and_then(|cfg| cfg.harness.as_ref())
             .ok_or(Stop::Expired)?;
         let mut body = json!({"model":provider.model,"messages":messages,"temperature":0,"stream":false,
-            "tools":offered,"tool_choice":"required","parallel_tool_calls":!last});
-        crate::upstream::configure_generation(&mut body);
+            "tools":offered,"tool_choice":"required","parallel_tool_calls":!single_call});
+        if focused {
+            crate::upstream::configure_focused_generation(&mut body, model.reasoning_budget_tokens);
+        } else {
+            crate::upstream::configure_generation(&mut body);
+        }
         let payload = serde_json::to_vec(&body).map_err(|_| Stop::Protocol)?;
         if payload.len() > MAX_CONTEXT {
             return Err(Stop::ContextLimit);

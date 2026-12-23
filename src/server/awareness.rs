@@ -18,6 +18,7 @@ use std::{path::Path, time::Duration};
 use uuid::Uuid;
 
 pub(super) use dialogue::{Response, evidence, read_only, resolve, respond};
+pub(super) use digest::Thinking;
 pub(super) use ledger::{acknowledge, dismiss, forget, inspect, notices, set_mode};
 pub(super) use preferences::style;
 
@@ -38,7 +39,7 @@ pub(super) struct Workspace {
     summarizer: Option<digest::Selector>,
     // Opting into digest classification alone is not consent to share a
     // collection of work facts with the conversational model.
-    pub(super) harness: Option<digest::Selector>,
+    pub(super) harness: Option<digest::Harness>,
 }
 
 fn hash(value: Value) -> String {
@@ -179,6 +180,18 @@ impl App {
             .filter(|cfg| cfg.active() && client.can(Scope::Awareness))
     }
 }
+fn mentions_named_label(padded_words: &str, label: &str) -> bool {
+    let key = intent::words(label);
+    if key.is_empty() {
+        return false;
+    }
+    let needle = format!(" {key} ");
+    padded_words.match_indices(&needle).any(|(idx, _)| {
+        let before = &padded_words[..idx];
+        !(before.ends_with(" a") || before.ends_with(" an"))
+    })
+}
+
 // Block public lookup for personal work paraphrases before the model makes
 // a tool choice. A familiar project name alone ("Maps") is ambiguous.
 pub(super) fn private_topic(app: &App, client: &Identity, text: &str) -> bool {
@@ -233,13 +246,13 @@ pub(super) fn private_topic(app: &App, client: &Identity, text: &str) -> bool {
         return false;
     }
     let members = cfg.members();
-    members.iter().any(|host| has(&[&intent::words(host)]))
+    members.iter().any(|host| mentions_named_label(&s, host))
         || app.sessions().is_some_and(|view| {
             view.agents.iter().any(|a| {
                 members.contains(&a.host)
                     && [&a.project, &a.tab, &a.task]
                         .into_iter()
-                        .any(|label| !label.is_empty() && has(&[&intent::words(label)]))
+                        .any(|label| !label.is_empty() && mentions_named_label(&s, label))
             })
         })
 }
@@ -288,3 +301,29 @@ pub(super) const UNVERIFIED: &str =
     "I couldn't verify that from SIDE2. Which agent or project should I check?";
 
 pub(super) use worker::start;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn indefinite_article_prevents_generic_noun_matching_host_label() {
+        let generic = format!(
+            " {} ",
+            intent::words("A studio opens at 9:00. What is the earliest time we can wrap?")
+        );
+        assert!(!mentions_named_label(&generic, "studio"));
+
+        let specific = format!(" {} ", intent::words("What is running on studio?"));
+        assert!(mentions_named_label(&specific, "studio"));
+
+        let mixed = format!(
+            " {} ",
+            intent::words("We ran a studio test on studio — what happened?")
+        );
+        assert!(mentions_named_label(&mixed, "studio"));
+
+        let project = format!(" {} ", intent::words("What did we decide for Maps?"));
+        assert!(mentions_named_label(&project, "Maps"));
+    }
+}

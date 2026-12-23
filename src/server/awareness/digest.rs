@@ -12,6 +12,31 @@ pub(in crate::server) struct Selector {
     model: String,
 }
 
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::server) enum Thinking {
+    #[default]
+    Off,
+    Adaptive,
+    AlwaysHigh,
+}
+
+const fn default_reasoning_budget() -> u32 {
+    512
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::server) struct Harness {
+    #[serde(deserialize_with = "parse_url")]
+    url: Url,
+    model: String,
+    #[serde(default)]
+    pub(in crate::server) thinking: Thinking,
+    #[serde(default = "default_reasoning_budget")]
+    pub(in crate::server) reasoning_budget_tokens: u32,
+}
+
 #[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]
 enum Label {
@@ -30,31 +55,58 @@ fn parse_url<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Url,
     Url::parse(&String::deserialize(d)?).map_err(serde::de::Error::custom)
 }
 
-impl Selector {
+fn validate_endpoint(u: &Url, model: &str) -> anyhow::Result<()> {
+    let private = match u
+        .host_str()
+        .and_then(|h| h.trim_matches(['[', ']']).parse::<IpAddr>().ok())
+    {
+        Some(IpAddr::V4(ip)) => ip.is_private() || ip.is_loopback(),
+        Some(IpAddr::V6(ip)) => ip.is_loopback() || ip.is_unique_local(),
+        _ => false,
+    };
+    ensure!(
+        private
+            && matches!(u.scheme(), "http" | "https")
+            && u.username().is_empty()
+            && u.password().is_none()
+            && u.query().is_none()
+            && u.fragment().is_none()
+            && u.path().trim_end_matches('/') == "/v1"
+            && (1..=128).contains(&model.len())
+            && model
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b)),
+        "expected a trusted local model address ending in /v1"
+    );
+    Ok(())
+}
+
+async fn advertised_model(url: &Url, model: &str, client: &Client) -> Option<()> {
+    // Single-model endpoints can accept an old alias after a switch.
+    // Verify the installed model before sending any private evidence.
+    let listing = client
+        .get(url.join("/v1/models").ok()?)
+        .timeout(Duration::from_secs(2))
+        .send()
+        .await;
+    let models = crate::upstream::bounded(listing, 65536).await.ok()?;
+    let inventory: Value = serde_json::from_slice(&models).ok()?;
+    if !inventory["data"]
+        .as_array()?
+        .iter()
+        .any(|m| m["id"] == model)
+    {
+        return None;
+    }
+    Some(())
+}
+
+impl Harness {
     pub fn validate(&self) -> anyhow::Result<()> {
-        let u = &self.url;
-        let private = match u
-            .host_str()
-            .and_then(|h| h.trim_matches(['[', ']']).parse::<IpAddr>().ok())
-        {
-            Some(IpAddr::V4(ip)) => ip.is_private() || ip.is_loopback(),
-            Some(IpAddr::V6(ip)) => ip.is_loopback() || ip.is_unique_local(),
-            _ => false,
-        };
+        validate_endpoint(&self.url, &self.model)?;
         ensure!(
-            private
-                && matches!(u.scheme(), "http" | "https")
-                && u.username().is_empty()
-                && u.password().is_none()
-                && u.query().is_none()
-                && u.fragment().is_none()
-                && u.path().trim_end_matches('/') == "/v1"
-                && (1..=128).contains(&self.model.len())
-                && self
-                    .model
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b)),
-            "expected a trusted local model address ending in /v1"
+            (32..=1024).contains(&self.reasoning_budget_tokens),
+            "expected reasoning_budget_tokens between 32 and 1024"
         );
         Ok(())
     }
@@ -66,23 +118,17 @@ impl Selector {
     }
 
     pub(in crate::server) async fn advertised(&self, client: &Client) -> Option<()> {
-        // Single-model endpoints can accept an old alias after a switch.
-        // Verify the installed model before sending any private evidence.
-        let listing = client
-            .get(self.url.join("/v1/models").ok()?)
-            .timeout(Duration::from_secs(2))
-            .send()
-            .await;
-        let models = crate::upstream::bounded(listing, 65536).await.ok()?;
-        let inventory: Value = serde_json::from_slice(&models).ok()?;
-        if !inventory["data"]
-            .as_array()?
-            .iter()
-            .any(|m| m["id"] == self.model)
-        {
-            return None;
-        }
-        Some(())
+        advertised_model(&self.url, &self.model, client).await
+    }
+}
+
+impl Selector {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        validate_endpoint(&self.url, &self.model)
+    }
+
+    pub(in crate::server) async fn advertised(&self, client: &Client) -> Option<()> {
+        advertised_model(&self.url, &self.model, client).await
     }
 
     async fn classify(&self, client: &Client, lines: &[&str]) -> Option<Vec<Label>> {

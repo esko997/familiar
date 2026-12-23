@@ -29,6 +29,22 @@ pub(crate) fn configure_generation(body: &mut Value) {
     };
 }
 
+// Focused reasoning pass: keep a full 768-token answer reserve on top of the
+// thinking budget so tool arguments are not truncated by finish_reason="length".
+// Avalon reads reasoning_effort and reasoning_budget_tokens as top-level fields.
+pub(crate) fn configure_focused_generation(body: &mut Value, reasoning_budget_tokens: u32) {
+    let muse = body["model"] == "muse-glimmer-1.5-30b";
+    if muse {
+        body["chat_template_kwargs"] = json!({"reasoning_effort":"high"});
+        body["max_tokens"] = json!(1024);
+    } else {
+        body["chat_template_kwargs"] = json!({"enable_thinking":true});
+        body["reasoning_effort"] = json!("high");
+        body["reasoning_budget_tokens"] = json!(reasoning_budget_tokens);
+        body["max_tokens"] = json!(768_u32.saturating_add(reasoning_budget_tokens));
+    }
+}
+
 pub struct Providers {
     pub config: Serve,
     pub decoder: Option<crate::live::Worker>,
@@ -299,5 +315,21 @@ mod tests {
                 assert_eq!(answer["stream"], stream);
             }
         }
+    }
+
+    #[test]
+    fn focused_generation_preserves_answer_reserve_and_top_level_budget() {
+        let mut qwen = json!({"model":"qwen4-35b-a3b-avalon","stream":false});
+        configure_focused_generation(&mut qwen, 256);
+        assert_eq!(qwen["chat_template_kwargs"], json!({"enable_thinking":true}));
+        assert_eq!(qwen["reasoning_effort"], json!("high"));
+        assert_eq!(qwen["reasoning_budget_tokens"], json!(256));
+        assert_eq!(qwen["max_tokens"], json!(1024));
+
+        let mut muse = json!({"model":"muse-glimmer-1.5-30b","stream":false});
+        configure_focused_generation(&mut muse, 256);
+        assert_eq!(muse["chat_template_kwargs"], json!({"reasoning_effort":"high"}));
+        assert_eq!(muse["max_tokens"], json!(1024));
+        assert!(muse.get("reasoning_budget_tokens").is_none());
     }
 }

@@ -6,7 +6,7 @@ mod provider;
 mod trace;
 use super::{App, Ask, Catalog, Decision, Identity, Value};
 use crate::server::awareness::{
-    Response,
+    Response, Thinking,
     evidence::{Exact, Observation, Read, Session},
 };
 use futures_util::future::join_all;
@@ -21,6 +21,7 @@ pub(in crate::server) use trace::{Traces, traces};
 const MAX_RESULT: usize = 12 * 1024;
 const TOTAL_RESULTS: usize = 32 * 1024;
 const READ_LIMIT: Duration = Duration::from_secs(4);
+const THINKING_HEADROOM: Duration = Duration::from_secs(5);
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -34,6 +35,7 @@ enum Stop {
     Provider,
     ModelMismatch,
     Protocol,
+    Truncated,
     InvalidArguments,
     InvalidFinish,
     Denied,
@@ -63,9 +65,10 @@ pub(super) async fn run(
 ) -> Outcome {
     let mut trace = Trace::begin(&app.traces);
     let budget = Duration::from_secs(app.upstream.config.timeout.min(20));
+    let deadline = Instant::now() + budget;
     let result = timeout(
         budget,
-        execute(app, client, input, history, catalog, &mut trace),
+        execute(app, client, input, history, catalog, deadline, &mut trace),
     )
     .await
     .unwrap_or(Err(Stop::Deadline));
@@ -81,7 +84,8 @@ pub(super) async fn run(
                 | Stop::ReadLimit
                 | Stop::RoundLimit
                 | Stop::ContextLimit
-                | Stop::RepeatedRead => {
+                | Stop::RepeatedRead
+                | Stop::Truncated => {
                     "I couldn't finish checking that. Could you narrow it to one project or agent?"
                 }
                 Stop::Provider | Stop::ModelMismatch | Stop::Unavailable => {
@@ -94,10 +98,21 @@ pub(super) async fn run(
     }
 }
 
-fn private_messages(input: &Ask, catalog: &Catalog, session: &Session<'_>) -> Vec<Value> {
+fn private_messages(
+    input: &Ask,
+    catalog: &Catalog,
+    session: &Session<'_>,
+    adaptive: bool,
+) -> Vec<Value> {
+    let extra = if adaptive {
+        format!(" {}", protocol::ADAPTIVE_PRIVATE)
+    } else {
+        String::new()
+    };
     let prompt = format!(
-        "{} {} Previous work context: {}",
+        "{}{} {} Previous work context: {}",
         protocol::PRIVATE,
+        extra,
         catalog.style,
         session.hint(true)
     );
@@ -113,45 +128,111 @@ async fn execute(
     input: &Ask,
     history: &[Value],
     catalog: &Catalog,
+    deadline: Instant,
     trace: &mut Trace<'_>,
 ) -> Result<(Outcome, Stop), Stop> {
     let cfg = app.workspace(client).ok_or(Stop::Expired)?;
+    let thinking_mode = cfg
+        .harness
+        .as_ref()
+        .map(|h| h.thinking)
+        .unwrap_or(Thinking::Off);
+    let adaptive = thinking_mode == Thinking::Adaptive;
     let mut session = Session::open(app, cfg, input)
         .await
         .map_err(|_| Stop::Unavailable)?;
     let provider = provider::Provider::new(app, client)?;
+    let extra = if adaptive {
+        format!(" {}", protocol::ADAPTIVE_INITIAL)
+    } else {
+        String::new()
+    };
     let prompt = format!(
-        "{} Previous work context: {}",
+        "{}{} Previous work context: {}",
         protocol::INSTRUCTIONS,
+        extra,
         session.hint(false)
     );
     let mut messages = catalog.initial(app, history, &input.text, Some(&prompt));
+    if session.active_work() {
+        // Ordinary chat history omits private turns. Insert one neutral
+        // chronological boundary before the current utterance so follow-ups
+        // like "How do you know?" bind to the preceding private work turn
+        // instead of an earlier greeting or chat message.
+        let insert_at = messages.len().saturating_sub(1);
+        messages.insert(
+            insert_at,
+            json!({"role":"user","content":"[Earlier private work request omitted]"}),
+        );
+        messages.insert(
+            insert_at + 1,
+            json!({"role":"assistant","content":"[Answered from private SIDE2 work records. If asked how you know or when it was verified, call work_source.]"}),
+        );
+    }
     let mut private = false;
     let mut correcting = false;
+    let mut thinking_used = false;
+    let mut focused_now = false;
+    let mut force_final = false;
     let mut ids = HashSet::new();
     let mut requested = HashSet::new();
     for round in 1..=protocol::ROUNDS {
         trace.rounds = round;
-        let last = correcting
-            || round == protocol::ROUNDS
-            || trace.reads == protocol::READS
-            || trace.bytes >= TOTAL_RESULTS;
-        let stage = if !private {
+        let can_read = !correcting
+            && !focused_now
+            && !force_final
+            && round < protocol::ROUNDS
+            && trace.reads < protocol::READS
+            && trace.bytes < TOTAL_RESULTS;
+        let can_think = adaptive
+            && !correcting
+            && !thinking_used
+            && !focused_now
+            && !force_final
+            && round < protocol::ROUNDS;
+        let stage = if focused_now || force_final {
+            if private {
+                if focused_now {
+                    Stage::FocusedWork
+                } else {
+                    Stage::Final
+                }
+            } else {
+                Stage::FocusedGeneral
+            }
+        } else if !private {
             Stage::Initial {
                 prior_question: session.prior_question(),
+                can_think,
             }
-        } else if last {
+        } else if correcting || (!can_read && !can_think) {
             Stage::Final
         } else {
-            Stage::Reading
+            Stage::Reading {
+                can_read,
+                can_think,
+            }
         };
         let mut offered = protocol::tools(stage, &session.source_ids());
-        if !private {
+        if matches!(stage, Stage::Initial { .. }) {
             offered.extend_from_slice(&catalog.tools);
         }
+        let single_call = !can_read
+            || matches!(
+                stage,
+                Stage::Final | Stage::FocusedGeneral | Stage::FocusedWork
+            );
+        let use_focused = match thinking_mode {
+            Thinking::Off => false,
+            Thinking::Adaptive => focused_now,
+            Thinking::AlwaysHigh => true,
+        };
         let start = Instant::now();
-        let result = provider.complete(&messages, &offered, last).await?;
-        trace.step("model", start.elapsed());
+        let result = provider
+            .complete(&messages, &offered, single_call, use_focused)
+            .await?;
+        trace.model(start.elapsed(), use_focused);
+        focused_now = false;
         let rejected = match protocol::step(&result, catalog, &offered, private, &mut ids) {
             Err(Stop::InvalidFinish) => Stop::InvalidFinish,
             Err(stop) => return Err(stop),
@@ -163,6 +244,63 @@ async fn execute(
                 }
                 trace.direct(&decision);
                 return Ok((Outcome::Direct(decision), Stop::Direct));
+            }
+            Ok(Step::Think(request)) => {
+                let think_stage = if private { "post_read" } else { "initial" };
+                thinking_used = true;
+                trace.thinking_requested = true;
+                if !app.tool_harness(client) {
+                    return Err(Stop::Expired);
+                }
+                if round == protocol::ROUNDS {
+                    return Err(Stop::RoundLimit);
+                }
+                if !private
+                    && crate::server::awareness::needs_evidence(app, client, &input.text)
+                {
+                    trace.thinking(think_stage, false, Some("needs_evidence"));
+                    let reply = json!({
+                        "granted": false,
+                        "reason": "needs_evidence",
+                        "instruction": "Read the relevant SIDE2 work sources first before answering."
+                    })
+                    .to_string();
+                    messages.push(
+                        json!({"role":"assistant","content":null,"tool_calls":[request.message]}),
+                    );
+                    messages.push(json!({"role":"tool","tool_call_id":request.id,"content":reply}));
+                    continue;
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining < THINKING_HEADROOM {
+                    trace.thinking(think_stage, false, Some("deadline_tight"));
+                    force_final = true;
+                    let reply = json!({
+                        "granted": false,
+                        "reason": "deadline_tight",
+                        "instruction": "Time is short. Give your best supported answer now using available evidence."
+                    })
+                    .to_string();
+                    messages.push(
+                        json!({"role":"assistant","content":null,"tool_calls":[request.message]}),
+                    );
+                    messages.push(json!({"role":"tool","tool_call_id":request.id,"content":reply}));
+                    continue;
+                }
+                trace.thinking_granted = true;
+                trace.thinking(think_stage, true, None);
+                focused_now = true;
+                let instruction = if private {
+                    "Reconcile the verified evidence carefully, then call finish_work with supporting IDs."
+                } else {
+                    "Think through the problem carefully, then call answer_general."
+                };
+                let reply = json!({"granted": true, "instruction": instruction}).to_string();
+                messages.push(
+                    json!({"role":"assistant","content":null,"tool_calls":[request.message]}),
+                );
+                messages.push(json!({"role":"tool","tool_call_id":request.id,"content":reply}));
+                continue;
             }
             Ok(Step::Exact(request)) => {
                 let start = Instant::now();
@@ -193,7 +331,7 @@ async fn execute(
                 trace.bytes += empty.len();
                 trace.step("no_open_question", start.elapsed());
                 private = true;
-                messages = private_messages(input, catalog, &session);
+                messages = private_messages(input, catalog, &session, adaptive);
                 messages.push(
                     json!({"role":"assistant","content":null,"tool_calls":[request.message]}),
                 );
@@ -209,7 +347,7 @@ async fn execute(
                 Stop::UnknownSource
             }
             Ok(Step::Reads(mut calls)) => {
-                if last || trace.reads + calls.len() > protocol::READS {
+                if !can_read || trace.reads + calls.len() > protocol::READS {
                     return Err(Stop::ReadLimit);
                 }
                 for call in &mut calls {
@@ -222,7 +360,7 @@ async fn execute(
                     // Don't mix previous chat with evidence. Preserve only
                     // this utterance, typed pointers and fixed style hints.
                     private = true;
-                    messages = private_messages(input, catalog, &session);
+                    messages = private_messages(input, catalog, &session, adaptive);
                 }
                 read_batch(&mut session, &calls, trace, &mut messages).await?;
                 if !app.tool_harness(client) {

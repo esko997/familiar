@@ -30,7 +30,8 @@ The tools can be called in other orders. No phrase in this example selects a wor
 | `search_work_history` | Optional target and kind. Read dated progress, decisions or open issues. The default `all` samples one of each. A historical observation can outlive the activity. |
 | `read_question` | First round only. Familiar checks and reads an exact question or its options. A verified absence can lead to a history or activity lookup. Ambiguity, a changed prompt or a live question ends the turn. The tool cannot answer or approve anything. |
 | `work_source` | First round only. The server reads its stored source and observation time for a preceding answer. |
-| `answer_general` | First round only. A spoken response for ordinary conversation. |
+| `answer_general` | First round only (or after an initial `request_thinking`). A spoken response for casual greetings, ordinary conversation or general knowledge. |
+| `request_thinking` | Optional when `thinking` is `"adaptive"`. Zero arguments (`{}`). Standalone call, at most once per turn, before or after private reads (even after hitting read limits). Grants one focused reasoning pass restricted to `answer_general` (initial) or `finish_work` (post-read). |
 | `finish_work` | After private reads only. A short answer with up to eight unique IDs of supporting observations in spoken order. |
 
 Targets can be labels spoken in the current request, IDs returned within this turn, the single prior `focus`, a prior position such as `p2`, or `fleet`. History defaults to the current focus when there is one. A successful first read of one subject sets the default for subsequent reads. A model can widen the scope with target `fleet` or a full roster request. Follow-ups use the same 20-minute private reference store as the [personal workspace](awareness.md). The server remembers the category of a cited report and the order of subjects. It never uses the current sort order to reinterpret a previous ordinal.
@@ -56,10 +57,14 @@ Start from a working [read-only workspace](awareness.md#enabling-fleet-awareness
 {
   "harness": {
     "url": "http://127.0.0.1:18190/v1",
-    "model": "qwen4-35b-a3b-avalon"
+    "model": "qwen4-35b-a3b-avalon",
+    "thinking": "adaptive",
+    "reasoning_budget_tokens": 512
   }
 }
 ```
+
+`thinking` defaults to `"off"` and also supports `"adaptive"` (fast first rounds with an optional single focused pass via `request_thinking`) and `"always_high"` (benchmark baseline). `reasoning_budget_tokens` accepts `32..=1024` and defaults to `512`. Focused passes send top-level `reasoning_effort: "high"` and `reasoning_budget_tokens` alongside `chat_template_kwargs.enable_thinking: true` and `max_tokens: 768 + reasoning_budget_tokens` to keep a full answer reserve. Hidden `reasoning_content` is discarded and never enters speech, history, traces or replayed messages. If fewer than 5 seconds remain in the turn deadline, Familiar denies `request_thinking` with `deadline_tight` and falls back to a final answer with thinking off.
 
 Use `--conversational` and the same `--llm` and `--model` as the chosen harness. The endpoint must use a literal loopback or private IP address, HTTP or HTTPS and a path ending in `/v1`. It must support native function calls, tool results and required tool selection. The service checks `/v1/models` before each model round, disables proxies and redirects for the loop and rejects mismatched response model IDs. The optional digest `summarizer` is a separate choice.
 
@@ -71,7 +76,7 @@ Each turn has a wall-clock limit of 20 seconds or the configured provider timeou
 
 Model requests and replies are limited to 64 KiB each. Each structured result has a 12 KiB limit and all results together have a 32 KiB limit. Oversize results become explicit gaps. Duplicate IDs, repeated reads, mixed batches, unauthorized calls and malformed requests fail closed. Nested JSON in speech, repeated citations and spoken citation handles fail validation. A rejected final synthesis can have one correction within the same budget. Only the final tool remains available and no rejected text is replayed.
 
-Use `familiar awareness traces`, the owner-only `GET /v1/awareness/traces` endpoint or the `familiar_awareness_traces` MCP tool. The last 32 attempts are held in memory, newest first. Traces contain timing, typed purpose, subject category, evidence counts, gaps, citation count and outcome. They omit client identities, names, arguments, source text, speech and model reasoning. Purpose describes the validated operation and its scope.
+Use `familiar awareness traces`, the owner-only `GET /v1/awareness/traces` endpoint or the `familiar_awareness_traces` MCP tool. The last 32 attempts are held in memory, newest first. Traces contain timing, typed purpose, subject category, evidence counts, gaps, citation count, thinking flags (`thinking_requested`, `thinking_granted`, per-call `thinking: "off"|"high"`, and `request_thinking` stage/grant/denial reason) and outcome (including `truncated` on `finish_reason: "length"`). They omit client identities, names, arguments, source text, speech and model reasoning. Purpose describes the validated operation and its scope.
 
 For a poor answer, check which read the model chose, whether its subject was the group or a previous focus, and how many items contained a report. A direct answer indicates the model skipped the investigation. A handoff such as `public_lookup` or `review_proposal` records the selected path. The ordinary handler remains responsible for its outcome. A roster with three items and one report means the other agents may need activity reads. A model mismatch stops the loop before sending another request. A rejected final response is visible as `retry_finish`.
 
@@ -95,4 +100,12 @@ do
     --url http://127.0.0.1:18190/v1 --model qwen4-35b-a3b-avalon \
     --suite "$suite" --out "/tmp/familiar-$suite.json"
 done
+```
+
+To compare `off`, `adaptive` and `always_high` across unseen fictional conflict, bottleneck, scheduling and greeting scenarios:
+
+```sh
+python3 tests/measure_thinking.py target/debug/familiar \
+  --url http://127.0.0.1:18190/v1 --model qwen4-35b-a3b-avalon \
+  --repeats 2 --budget 512 --out /tmp/familiar-thinking.json
 ```

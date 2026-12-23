@@ -143,6 +143,10 @@ impl<'a> Session<'a> {
         self.question_position().is_some()
     }
 
+    pub fn active_work(&self) -> bool {
+        self.ctx.active
+    }
+
     pub fn hint(&self, private: bool) -> String {
         // The caller already supplied this label. Surface it as a candidate
         // alongside prior pointers, never as a command or an inferred intent.

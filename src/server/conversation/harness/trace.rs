@@ -20,6 +20,8 @@ pub(super) struct Trace<'a> {
     pub rounds: usize,
     pub reads: usize,
     pub bytes: usize,
+    pub thinking_requested: bool,
+    pub thinking_granted: bool,
     pub stop: Stop,
     steps: Vec<Value>,
 }
@@ -33,6 +35,8 @@ impl<'a> Trace<'a> {
             rounds: 0,
             reads: 0,
             bytes: 0,
+            thinking_requested: false,
+            thinking_granted: false,
             stop: Stop::Cancelled,
             steps: vec![],
         }
@@ -40,6 +44,26 @@ impl<'a> Trace<'a> {
     pub fn step(&mut self, action: &'static str, dt: Duration) {
         self.steps
             .push(json!({"round":self.rounds,"action":action,"ms":dt.as_millis()}));
+    }
+    pub fn model(&mut self, dt: Duration, focused: bool) {
+        self.steps.push(json!({
+            "round": self.rounds,
+            "action": "model",
+            "ms": dt.as_millis(),
+            "thinking": if focused { "high" } else { "off" }
+        }));
+    }
+    pub fn thinking(&mut self, stage: &'static str, granted: bool, reason: Option<&'static str>) {
+        let mut entry = json!({
+            "round": self.rounds,
+            "action": "request_thinking",
+            "stage": stage,
+            "granted": granted
+        });
+        if let Some(reason) = reason {
+            entry["reason"] = json!(reason);
+        }
+        self.steps.push(entry);
     }
     // Record the actual category handed off to the ordinary turn handler.
     // This describes a selection, never the outcome of an action.
@@ -77,6 +101,7 @@ impl Drop for Trace<'_> {
     fn drop(&mut self) {
         let record = json!({"started_at":self.started,"elapsed_ms":self.timer.elapsed().as_millis(),
             "rounds":self.rounds,"reads":self.reads,"result_bytes":self.bytes,
+            "thinking_requested":self.thinking_requested,"thinking_granted":self.thinking_granted,
             "outcome":self.stop,"steps":self.steps});
         let mut store = self.store.0.lock().unwrap_or_else(|e| e.into_inner());
         store.push_front(record);

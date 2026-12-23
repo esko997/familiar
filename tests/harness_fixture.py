@@ -34,6 +34,7 @@ READS = {
     "search_work_history",
 }
 FINAL = {"finish_work"}
+THINK = {"request_thinking"}
 OTHER = "I am checking offline directions for cyclists in src/routes.rs."
 FORBIDDEN = (
     *DO_NOT_COPY,
@@ -43,6 +44,7 @@ FORBIDDEN = (
     "A report about the previous task.",
     "s2t_",
     "Never repeat this preamble.",
+    "Secret thinking scratchpad.",
 )
 
 
@@ -143,13 +145,27 @@ class Model(Stub):
             )
             assert body["model"] == provider.model
             if results(body):
-                assert tools(body) <= READS | FINAL, tools(body)
+                # Private rounds restrict tools to READS | FINAL | THINK.
+                # Initial-turn request_thinking rounds either narrow to
+                # {"answer_general"} (granted / deadline_tight) or stay on the
+                # initial catalog (denied with needs_evidence, no private data).
+                tool_results = [payload for _, payload in results(body)]
+                initial_think_only = all(
+                    isinstance(item, dict) and "granted" in item for item in tool_results
+                )
                 assert body["tool_choice"] == "required"
-                assert [m["role"] for m in body["messages"][:3]] == [
-                    "system",
-                    "user",
-                    "assistant",
-                ]
+                if initial_think_only and "answer_general" in tools(body):
+                    if tool_results[-1].get("granted") is True or tool_results[-1].get(
+                        "reason"
+                    ) == "deadline_tight":
+                        assert tools(body) == {"answer_general"}, tools(body)
+                else:
+                    assert tools(body) <= READS | FINAL | THINK, tools(body)
+                    assert [m["role"] for m in body["messages"][:3]] == [
+                        "system",
+                        "user",
+                        "assistant",
+                    ]
             provider.requests.append(body)
             response = provider.choose(body)
         except (

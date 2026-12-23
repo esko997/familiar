@@ -752,6 +752,286 @@ def limits():
     print("PASS deadline, cutoff mid-turn and startup trust checks")
 
 
+def adaptive_thinking():
+    script = Script()
+    with fixture(
+        script,
+        config=lambda c: c["harness"].update(
+            thinking="adaptive", reasoning_budget_tokens=256
+        ),
+    ) as f:
+        # 1. Self-contained initial escalation -> FocusedGeneral (answer_general only).
+        def ask_initial_think(body):
+            assert body["chat_template_kwargs"] == {"enable_thinking": False}
+            assert body["max_tokens"] == 768
+            assert "request_thinking" in tools(body)
+            resp = batch(call("request_thinking"))
+            resp["choices"][0]["message"]["reasoning_content"] = (
+                "Secret thinking scratchpad."
+            )
+            return resp
+
+        def answer_focused(body):
+            assert body["chat_template_kwargs"] == {"enable_thinking": True}
+            assert body["reasoning_effort"] == "high"
+            assert body["reasoning_budget_tokens"] == 256
+            assert body["max_tokens"] == 1024
+            assert not body["parallel_tool_calls"]
+            assert tools(body) == {"answer_general"}, tools(body)
+            assert results(body)[-1][1]["granted"] is True
+            resp = batch(call("answer_general", answer="Twenty-two minutes."))
+            resp["choices"][0]["message"]["reasoning_content"] = (
+                "Secret thinking scratchpad."
+            )
+            return resp
+
+        script.plan(ask_initial_think, answer_focused)
+        assert f.ask("Shortest time to run five jobs on two machines?") == "Twenty-two minutes."
+        trace = f.trace()
+        assert (
+            trace["outcome"] == "direct"
+            and trace["rounds"] == 2
+            and trace["reads"] == 0
+            and trace["thinking_requested"] is True
+            and trace["thinking_granted"] is True
+        ), trace
+        assert [s["thinking"] for s in trace["steps"] if s["action"] == "model"] == [
+            "off",
+            "high",
+        ]
+        assert any(
+            s["action"] == "request_thinking"
+            and s["stage"] == "initial"
+            and s["granted"] is True
+            for s in trace["steps"]
+        )
+
+        # 2. Post-read escalation -> FocusedWork (finish_work only).
+        handles = {}
+
+        def list_step(body):
+            assert body["chat_template_kwargs"] == {"enable_thinking": False}
+            return batch(call("list_agents"))
+
+        def escalate_after_reads(body):
+            assert body["chat_template_kwargs"] == {"enable_thinking": False}
+            assert "request_thinking" in tools(body)
+            items = by_name(results(body)[0][1])
+            handles.update({k: v["id"] for k, v in items.items()})
+            return batch(call("request_thinking"))
+
+        def focused_synthesis(body):
+            assert body["chat_template_kwargs"] == {"enable_thinking": True}
+            assert body["reasoning_effort"] == "high"
+            assert body["reasoning_budget_tokens"] == 256
+            assert body["max_tokens"] == 1024
+            assert not body["parallel_tool_calls"]
+            assert tools(body) == {"finish_work"}, tools(body)
+            assert results(body)[-1][1]["granted"] is True
+            resp = finish(
+                "Maps and Trails overlap on offline directions.",
+                handles["Maps"],
+                handles["Trails"],
+            )
+            resp["choices"][0]["message"]["reasoning_content"] = (
+                "Secret thinking scratchpad."
+            )
+            return resp
+
+        script.plan(list_step, escalate_after_reads, focused_synthesis)
+        reply = f.ask("Compare my projects and reconcile any overlap.")
+        assert "Maps" in reply and "Trails" in reply, reply
+        trace = f.trace()
+        assert (
+            trace["outcome"] == "synthesis"
+            and trace["rounds"] == 3
+            and trace["reads"] == 1
+            and trace["thinking_requested"] is True
+            and trace["thinking_granted"] is True
+        ), trace
+        assert [s["thinking"] for s in trace["steps"] if s["action"] == "model"] == [
+            "off",
+            "off",
+            "high",
+        ]
+        assert any(
+            s["action"] == "request_thinking"
+            and s["stage"] == "post_read"
+            and s["granted"] is True
+            for s in trace["steps"]
+        )
+
+        # 3. needs_evidence guard on initial request_thinking denies without aborting.
+        def after_needs_evidence(body):
+            assert body["chat_template_kwargs"] == {"enable_thinking": False}
+            assert "request_thinking" not in tools(body)
+            denial = results(body)[-1][1]
+            assert denial["granted"] is False and denial["reason"] == "needs_evidence"
+            return batch(call("list_waiting_agents"))
+
+        def finish_waiting(body):
+            items = by_name(results(body)[-1][1])
+            return finish("Sound is waiting for your input.", items["Sound"]["id"])
+
+        script.plan(
+            batch(call("request_thinking")), after_needs_evidence, finish_waiting
+        )
+        assert "Sound" in f.ask("Who is waiting on my team?")
+        trace = f.trace()
+        assert (
+            trace["outcome"] == "synthesis"
+            and trace["thinking_requested"] is True
+            and trace["thinking_granted"] is False
+        ), trace
+        assert any(
+            s["action"] == "request_thinking"
+            and s["granted"] is False
+            and s.get("reason") == "needs_evidence"
+            for s in trace["steps"]
+        )
+
+        # 3b. Active work inserts a neutral chronological boundary before a follow-up,
+        # and generic "a studio" does not falsely trigger needs_evidence.
+        def verify_boundary(body):
+            assert any(
+                m["role"] == "assistant"
+                and "work_source" in (m.get("content") or "")
+                for m in body["messages"][1:-1]
+            ), body["messages"]
+            return batch(call("work_source"))
+
+        script.plan(verify_boundary)
+        assert "SIDE2" in f.ask("How do you know?")
+
+        def generic_studio_think(body):
+            return batch(call("request_thinking"))
+
+        def generic_studio_answer(body):
+            assert results(body)[-1][1]["granted"] is True
+            return batch(call("answer_general", answer="9:32."))
+
+        script.plan(generic_studio_think, generic_studio_answer)
+        assert (
+            f.ask("A studio opens at 9:00. What is the earliest time we can wrap?")
+            == "9:32."
+        )
+        assert f.trace()["thinking_granted"] is True
+
+        # 4. Mixed batch, unexpected args, repeated call, and finish_reason=length.
+        script.plan(batch(call("request_thinking"), call("list_agents")))
+        assert "haven't taken any action" in f.ask("Compare my agents.")
+        assert f.trace()["outcome"] == "mixed_batch"
+
+        script.plan(batch(call("request_thinking", reason="compare")))
+        assert "haven't taken any action" in f.ask("Compare my agents.")
+        assert f.trace()["outcome"] == "invalid_arguments"
+
+        script.plan(batch(call("request_thinking")), batch(call("request_thinking")))
+        assert "haven't taken any action" in f.ask("Solve a quick puzzle.")
+        assert f.trace()["outcome"] == "denied"
+
+        script.plan(
+            batch(call("request_thinking")),
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "reasoning_content": "Secret thinking scratchpad.",
+                        },
+                        "finish_reason": "length",
+                    }
+                ]
+            },
+        )
+        assert "couldn't finish" in f.ask("Solve a harder puzzle.")
+        assert f.trace()["outcome"] == "truncated"
+
+        # Verify hidden reasoning never enters SQLite or traces.
+        assert "Secret thinking scratchpad" not in json.dumps(request(TRACES))
+        with sqlite3.connect(f.root / "history.db") as db:
+            assert all(
+                "Secret thinking scratchpad" not in line for line in db.iterdump()
+            )
+
+    # 5. Tight-deadline graceful denial falls back to Stage::Final with thinking off.
+    with fixture(
+        script,
+        timeout=4,
+        config=lambda c: c["harness"].update(
+            thinking="adaptive", reasoning_budget_tokens=256
+        ),
+    ) as f:
+        handles = {}
+
+        def list_and_ask(body):
+            items = by_name(results(body)[0][1])
+            handles.update({k: v["id"] for k, v in items.items()})
+            return batch(call("request_thinking"))
+
+        def forced_final(body):
+            assert body["chat_template_kwargs"] == {"enable_thinking": False}
+            assert tools(body) == {"finish_work"}, tools(body)
+            denial = results(body)[-1][1]
+            assert denial["granted"] is False and denial["reason"] == "deadline_tight"
+            return finish("Maps is checking offline directions.", handles["Maps"])
+
+        script.plan(batch(call("list_agents")), list_and_ask, forced_final)
+        assert "Maps" in f.ask("Give me a quick comparison of my projects.")
+        trace = f.trace()
+        assert (
+            trace["outcome"] == "synthesis"
+            and trace["thinking_requested"] is True
+            and trace["thinking_granted"] is False
+        ), trace
+        assert any(
+            s["action"] == "request_thinking"
+            and s["granted"] is False
+            and s.get("reason") == "deadline_tight"
+            for s in trace["steps"]
+        )
+
+    # 6. AlwaysHigh mode enables high effort on every round and omits request_thinking.
+    with fixture(
+        script,
+        config=lambda c: c["harness"].update(
+            thinking="always_high", reasoning_budget_tokens=192
+        ),
+    ) as f:
+
+        def check_always_high(body):
+            assert body["chat_template_kwargs"] == {"enable_thinking": True}
+            assert body["reasoning_effort"] == "high"
+            assert body["reasoning_budget_tokens"] == 192
+            assert body["max_tokens"] == 960
+            assert "request_thinking" not in tools(body)
+            return batch(call("answer_general", answer="Morning! All quiet here."))
+
+        script.plan(check_always_high)
+        assert f.ask("Morning, Inkwell. What's up?") == "Morning! All quiet here."
+        trace = f.trace()
+        assert trace["outcome"] == "direct"
+        assert [s["thinking"] for s in trace["steps"] if s["action"] == "model"] == [
+            "high"
+        ]
+
+    # 7. Invalid reasoning_budget_tokens fails startup validation.
+    for bad_budget in (16, 2048):
+        try:
+            with fixture(
+                script,
+                config=lambda c, b=bad_budget: c["harness"].update(
+                    thinking="adaptive", reasoning_budget_tokens=b
+                ),
+            ):
+                raise RuntimeError("Unexpected success")
+        except AssertionError as error:
+            assert "reasoning_budget_tokens" in str(error), error
+
+    print("PASS adaptive thinking gates, token reserves, tight-deadline fallback and privacy")
+
+
 if __name__ == "__main__":
     script = Script()
     with fixture(script) as f:
@@ -769,3 +1049,4 @@ if __name__ == "__main__":
         cancellation(f, script)
         assert not script.steps
     limits()
+    adaptive_thinking()
