@@ -19,7 +19,7 @@ or newer. Older workers reject recordings longer than 15 seconds and trigger
 the configured fallback. The model and caption helper can stay the same.
 Captions can miss words, including negation. The listening
 socket has no access to conversation history or search. See the
-[protocol](../README.md#live-listening).
+[protocol](../docs/API.md#live-listening).
 
 ## Fast voices
 

@@ -68,7 +68,7 @@ the application configuration and a separate writable dataset. The container
 runs as root in a rootless user namespace, maps to the operator account and
 drops all Linux capabilities.
 
-For [pictures](../README.md#pictures), set `image-url` to an existing
+For [pictures](../docs/OPERATIONS.md#pictures), set `image-url` to an existing
 trusted sd-server endpoint ending in `/sdapi/v1/txt2img`. The default
 is `off`. Some sd-server builds reject POST requests to the Podman
 hostname with HTTP 403 even when GET succeeds. For a same-host service
@@ -116,27 +116,27 @@ configured Handbook on every chat client. Verify both flags with each
 client's own status request. Existing registrations carry forward.
 Back up the registry before adding search to a companion.
 
-Revision 36 adds [companion recall](../README.md#recent-chat-between-companions).
+Revision 36 adds [companion recall](../docs/OPERATIONS.md#recent-chat-between-companions).
 Back up the device registry and SQLite before enabling sharing. For rollback,
 restore the previous registry before starting the old binary. It rejects
 unknown fields. The database schema, ports, speech bundle and Handbook
 connector are unchanged.
 
-Revision 35 adds [local Handbook lookup](../README.md#local-generix-handbook).
+Revision 35 adds [local Handbook lookup](../docs/OPERATIONS.md#local-generix-handbook).
 Before starting with this feature, install the verified sibling executable
 as `lilac-handbook-mcp` (0500) in the release directory and the matching
 edition as `connectors/handbook.json` (0600) in the private data directory.
 The optional integration reuses the search permission. No device update
 or change to the existing network or provider settings is needed.
 
-Revision 35 supports [agent replies](../README.md#reading-agent-replies),
+Revision 35 supports [agent replies](../docs/SIDE2.md#reading-agent-replies),
 review corrections and grouped watches. The optional reply credentials
 are independent of the observer and dispatch grants. Keep them in the
 private connector directory. The signed CoreS3 0.19 image enables spoken
 edits and long readings. To roll back to 0.18, restore the matching device
 image too, since the older server rejects the new voice command fields.
 
-Revision 26 added opt-in [conversational routing](../README.md#conversational-routing).
+Revision 26 added opt-in [conversational routing](../docs/OPERATIONS.md#conversational-routing).
 Use `--param conversational=true` only with a trusted OpenAI-compatible
 chat provider that returns native function calls. This lets the configured
 provider interpret the current request, including spoken names, tasks and
@@ -145,7 +145,7 @@ dictation. The default `false` retains local command parsing. Check
 then cancel it. Prior templates can be restored with their matching
 executable. No speech bundle, device, connector or schema change is required.
 
-Revision 37 uses Familiar 0.24.2 and keeps the [optional web search](../README.md#web-search)
+Revision 37 uses Familiar 0.24.2 and keeps the [optional web search](../docs/OPERATIONS.md#web-search)
 settings introduced in revision 6. Set `search-url` to a trusted SearXNG endpoint ending in
 `/search` with JSON enabled. Use `off` (the default) to disable it. Set
 `timezone` to the operator's IANA zone, default UTC. No inbound search port
@@ -153,7 +153,7 @@ is required. When moving the service, verify the new host can reach SearXNG
 and test a current question. The database gains an additive `turn_sources`
 table at startup. Back it up with the rest of the private dataset.
 
-Revision 11 and later optionally read [devices.json](../README.md#device-access)
+Revision 11 and later optionally read [devices.json](../docs/OPERATIONS.md#device-access)
 from the private data directory. Keep it mode 0600. Back up SQLite before
 starting 0.9 for the first time. It adds ownership and status columns plus
 a scoped retry table in one transaction. Older binaries do not enforce
@@ -172,14 +172,14 @@ static. For a host without a GPU, register a separate template with the
 `devices` entry removed and omit the bundle's `gpu` directory. Regenerate
 the manifest if you keep the CPU caption and Fast voice workers.
 
-Firmware and server 0.8 and later support [one socket per spoken turn](../README.md#streaming-voice-turns).
+Firmware and server 0.8 and later support [one socket per spoken turn](../docs/API.md#streaming-voice-turns).
 Deploy the server first. For 0.9.3, stage the new speech bundle alongside
 the previous one and update `speech-sha` to enable Small English Q8 and all
 five Fast voices. Keep the provider URLs for fallback and Character voices.
 After a restart allow the decoder to warm up and verify HTTPS readiness
 before sending voice traffic. The TCP port alone can be ready first.
 
-The [private dashboard](../README.md#web-dashboard) ships with the server.
+The [private dashboard](../docs/OPERATIONS.md#web-dashboard) ships with the server.
 The static sign-in page uses the existing HTTPS port. Add its dedicated
 identity to the operator-private devices file before restart. Preserve the
 previous registry for rollback. Servers older than 0.10.0 reject dashboard
@@ -305,7 +305,7 @@ before rolling back to a version that predates these scopes.
 
 ## Workspace connector upgrades
 
-Revision 24 supports [reviewed Side2 workspace creation](../README.md#side2-workspace-creation).
+Revision 24 supports [reviewed Side2 workspace creation](../docs/SIDE2.md#side2-workspace-creation).
 Back up the device registry and database. Stage the optional workspace
 configuration and private token on the server. Grant `workspace` only to
 approved identities that have `dispatch` and `chat`. Verify the per-client

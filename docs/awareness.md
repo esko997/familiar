@@ -91,7 +91,7 @@ python3 tests/measure_capacity.py --url http://127.0.0.1:18190/v1 \
 
 ## Enabling fleet awareness
 
-Place `awareness.json` in the server's private connectors directory. For discovery, the [SIDE2 observer](../README.md#optional-side2-agent-api) must have both `use_agent_api` and `discover_peers` enabled. Leave the observer token alone. Supply a second, owner-only `awareness.token` issued by the same hub for `agent:observe,fleet:route,transcript:read,prompt:read`. Use the observer's pinned CA. Do not include answer, command, terminal or administrative grants. The underlying grant allows reading transcripts across this personal fleet. Only issue it when the owner trusts the server with that access.
+Place `awareness.json` in the server's private connectors directory. For discovery, the [SIDE2 observer](SIDE2.md#optional-side2-agent-api) must have both `use_agent_api` and `discover_peers` enabled. Leave the observer token alone. Supply a second, owner-only `awareness.token` issued by the same hub for `agent:observe,fleet:route,transcript:read,prompt:read`. Use the observer's pinned CA. Do not include answer, command, terminal or administrative grants. The underlying grant allows reading transcripts across this personal fleet. Only issue it when the owner trusts the server with that access.
 
 ```json
 {
@@ -122,7 +122,7 @@ For a fixed list of peers with separate direct read credentials, set `hosts` and
 }
 ```
 
-- Use the labels from the [SIDE2 agent observer](../README.md#named-side2-sessions). Only named hosts with a usable agent API participate. Configure [direct replies](../README.md#reading-agent-replies) with `agent:observe,transcript:read` and [direct prompts](../README.md#answering-side2-questions) with `agent:observe,prompt:read` on those hosts. The pre-existing action path needs its own authority to answer. The digest has no need for `prompt:answer`. A server without direct transcript access can still report activity. Missing direct prompt access is announced as incomplete coverage.
+- Use the labels from the [SIDE2 agent observer](SIDE2.md#named-side2-sessions). Only named hosts with a usable agent API participate. Configure [direct replies](SIDE2.md#reading-agent-replies) with `agent:observe,transcript:read` and [direct prompts](SIDE2.md#answering-side2-questions) with `agent:observe,prompt:read` on those hosts. The pre-existing action path needs its own authority to answer. The digest has no need for `prompt:answer`. A server without direct transcript access can still report activity. Missing direct prompt access is announced as incomplete coverage.
 ### Shared behavior and privacy
 
 - The owner participates when enabled. Grant `chat` and `awareness` together to each other trusted identity. This is one shared personal workspace. **Every participant can read work, inspect or change personal preferences, configure threads, clear notices and forget saved updates for the group.** Keep tokens separate. This grant adds no ability to send agent messages, approve proposals, publish notes, read full conversations or answer SIDE2 prompts. Existing history, hosted assistants, ordinary recent chat and shared SilverBullet review retain their own permission checks.
@@ -144,7 +144,7 @@ For a fixed list of peers with separate direct read credentials, set `hosts` and
 | “I prefer short answers” | Save a private standing preference. “Actually, I prefer detailed answers instead” updates it. |
 | “What do you remember about me?” | Review standing preferences and their dates. “Forget my answer length preference” removes one. “Forget my private preferences” removes all active ones. |
 
-Only clear standing statements about answer length, measurement units, temperature and clock format are learned. The model gets fixed guidance. Temporary requests, quotations and inferred habits do not become permanent settings. Deliberately saving a shared fact still uses the [reviewed SilverBullet flow](../README.md#shared-silverbullet-memory).
+Only clear standing statements about answer length, measurement units, temperature and clock format are learned. The model gets fixed guidance. Temporary requests, quotations and inferred habits do not become permanent settings. Deliberately saving a shared fact still uses the [reviewed SilverBullet flow](OPERATIONS.md#shared-silverbullet-memory).
 
 ```sh
 familiar awareness

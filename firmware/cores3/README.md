@@ -50,7 +50,7 @@ The display conversion leaves the actual note unchanged.
 
 ### Pictures
 
-On a server with [drawings enabled](../../README.md#pictures) for this
+On a server with [drawings enabled](../../docs/OPERATIONS.md#pictures) for this
 device, hold the screen and say “Draw a tiny robot exploring a forest.”
 Release, review the subject and confirm. When idle, tap the small landscape below the status
 label at the upper left. If it's still drawing, try again in a little
@@ -65,7 +65,7 @@ to open it and `tap` to close it.
 
 ### Silent envelope
 
-With [agent access](../../README.md#agent-status), the CoreS3 checks for
+With [agent access](../../docs/SIDE2.md#agent-status), the CoreS3 checks for
 pending input every 12 seconds while awake and idle. A gold envelope in
 the top right replaces MIC OFF when an agent is waiting. It never wakes
 the screen or plays a sound by itself. Tap the envelope for a fresh
@@ -76,7 +76,7 @@ on the display. A briefing never answers or dismisses an agent prompt.
 
 ### Agent replies
 
-With [reply access](../../README.md#reading-agent-replies), ask “What
+With [reply access](../../docs/SIDE2.md#reading-agent-replies), ask “What
 did garden-dev say?” to hear a short summary. Follow up with “Read that
 word for word” for the full reply. Tap once to stop. Long readings require
 sound on and the live voice connection. Muted captions show a short passage.
@@ -221,7 +221,7 @@ network change. A tap retries a failed connection.
 
 **Treat the board as a trusted device.** Credentials persist in unencrypted
 NVS and may be recovered by someone with physical access. Use a
-[device token](../../README.md#device-access) with chat and optional search
+[device token](../../docs/OPERATIONS.md#device-access) with chat and optional search
 and agents scopes. Old credentials may remain recoverable after a token
 change. Installing new firmware can leave NVS
 intact. Rotate credentials if the device is lost and securely wipe the board
@@ -309,7 +309,7 @@ c++ -std=c++11 -Wall -Wextra -Werror test/audio_test.cpp -o .venv/audio-test
 
 The network task processes one turn at a time. With a 0.8 server advertising
 `voice_dialog` and volume above zero, the CoreS3 opens one authenticated
-[voice socket](../../README.md#streaming-voice-turns) during a hold. It
+[voice socket](../../docs/API.md#streaming-voice-turns) during a hold. It
 sends mono 16 kHz audio in 160 ms chunks. After release the socket carries
 the final transcript, turn command, answer and incremental PCM. The board
 queues the first 8192 bytes (or a shorter complete segment) for playback
@@ -321,9 +321,9 @@ to prepare the next buffer while the current one plays. The board disables
 during voice requests and restores the previous setting on return.
 A slow network or speech provider may still leave a pause between segments.
 
-Muted devices and older servers use the [listening socket](../../README.md#live-listening)
+Muted devices and older servers use the [listening socket](../../docs/API.md#live-listening)
 when available. If transcription streaming fails, the board uploads its WAV
-to `/v1/audio/transcriptions`. The older [spoken turn](../../README.md#spoken-turns)
+to `/v1/audio/transcriptions`. The older [spoken turn](../../docs/API.md#spoken-turns)
 and JSON paths remain available. No command is retried after a possible save.
 The device shows a passage of up to 450 UTF-8 bytes. The built-in fonts work
 best with English text.
